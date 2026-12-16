@@ -55,6 +55,12 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <receiver android:name=".InstallReceiver" android:exported="false" />
+<receiver android:name=".InstallReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
