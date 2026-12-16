@@ -3,10 +3,14 @@ set -uo pipefail
 f=$(cat out/FAIL 2>/dev/null || echo 1)
 if [ "$f" != "0" ]; then
   if [ -s scan.txt ]; then
-    while read -r l; do
-      echo "::error::$l"
-    done < <(grep -E '^\[(OLD|ed25519|p256)' scan.txt | head -10)
+    head -40 scan.txt | while read -r l; do
+      [ -n "$l" ] && echo "::error::$l"
+    done
+    echo "::notice::полная диагностика — в артефакте diagnostics"
+  else
+    echo "::error::scan.txt пуст — диагностика не собралась"
   fi
   echo "::error::провалов: $f"
   exit 1
 fi
+echo "ключ найден, патч применён"
