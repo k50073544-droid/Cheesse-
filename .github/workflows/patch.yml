@@ -7,7 +7,7 @@ on:
         required: true
         default: "fd0249977b75c6fa1391482fa9a21e3c5ee822ffa84551952aa7a1920454ee23"
       urls:
-        description: "Ссылка на XAPK или имя пакета (несколько — через запятую)"
+        description: "Ссылка на XAPK или имя пакета"
         required: true
         default: "https://d.apkpure.net/b/XAPK/com.supercell.brawlstars?version=latest"
 permissions:
@@ -22,71 +22,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
-
       - name: sdk
-        run: |
-          SDK=$ANDROID_SDK_ROOT
-          SM=$(find "$SDK" -name sdkmanager -type f | head -1)
-          yes | "$SM" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
-          yes | "$SM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
-          echo "$SDK/build-tools/34.0.0" >> "$GITHUB_PATH"
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-
+        run: bash scripts/run_sdk.sh
       - name: deps
         run: python3 -m pip install --quiet --upgrade curl_cffi
-
       - name: patch
-        run: |
-          set -uo pipefail
-          mkdir -p out in
-          i=0; fail=0
-          IFS=', ' read -ra LIST <<< "${{ inputs.urls }}"
-          for u in "${LIST[@]}"; do
-            [ -z "$u" ] && continue
-            i=$((i+1))
-            echo "::group::источник $i: $u"
-            if python3 scripts/fetch_apk.py "$u" "in/$i.bin"; then
-              ls -lh "in/$i.bin"
-              if python3 scripts/patch_apk.py "${{ inputs.pubkey }}" "in/$i.bin" "out/$i"; then
-                echo "патч применён"
-              else
-                fail=$((fail+1))
-                echo "::warning::ключ не найден, вот что есть в файле:"
-                python3 scripts/patch_apk.py --scan "in/$i.bin" | head -80 || true
-              fi
-            else
-              echo "::error::не удалось скачать: $u"
-              fail=$((fail+1))
-            fi
-            echo "::endgroup::"
-          done
-          if [ "$i" -eq 0 ]; then echo "::error::ни одной ссылки не передано"; fail=1; fi
-          echo "$fail" > out/FAIL
-          exit 0
-
+        env:
+          PUBKEY: ${{ inputs.pubkey }}
+          URLS: ${{ inputs.urls }}
+        run: bash scripts/run_patch.sh
       - name: sign
         if: always()
-        run: |
-          set -uo pipefail
-          AS=$(command -v apksigner || find "$ANDROID_SDK_ROOT" -name apksigner -type f | head -1 || true)
-          mapfile -t APKS < <(find out -name '*.apk')
-          if [ "${#APKS[@]}" -gt 0 ] && [ -n "$AS" ]; then
-            keytool -genkeypair -noprompt -keystore ks.jks -storepass bsbot123 -keypass bsbot123 \
-              -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=bsbot" \
-              && for f in "${APKS[@]}"; do
-                   "$AS" sign --ks ks.jks --ks-pass pass:bsbot123 --key-pass pass:bsbot123 --out "$f.s" "$f" \
-                     && mv "$f.s" "$f" || echo "::warning::не подписан $f"
-                 done
-          else
-            echo "подписывать нечего"
-          fi
-          for d in out/*.x; do
-            [ -d "$d" ] || continue
-            n="$(basename "${d%.x}")"
-            (cd "$d" && zip -qr "../$n.xapk" .)
-            rm -rf "$d"
-          done
-
+        run: bash scripts/run_sign.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -95,13 +42,15 @@ jobs:
           path: |
             out/*.apk
             out/*.xapk
-
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnostics
+          if-no-files-found: ignore
+          path: scan.txt
       - name: verify
         if: always()
-        run: |
-          f=$(cat out/FAIL 2>/dev/null || echo 1)
-          if [ "$f" != "0" ]; then echo "::error::провалов: $f"; exit 1; fi
-
+        run: bash scripts/run_verify.sh
       - name: release
         if: success()
         continue-on-error: true
