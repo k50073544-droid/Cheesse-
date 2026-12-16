@@ -21,8 +21,9 @@ for u in "${LIST[@]}"; do
       echo "патч применён"
     else
       fail=$((fail + 1))
-      echo "::warning::ключ не найден, диагностика уйдёт в Summary"
+      echo "::warning::ключ не найден, собираю диагностику"
       python3 scripts/patch_apk.py --scan "in/$i.bin" >> scan.txt 2>&1 || true
+      python3 scripts/hunt_key.py "in/$i.bin" >> scan.txt 2>&1 || true
     fi
   else
     echo "::error::не удалось скачать: $u"
@@ -42,7 +43,7 @@ if [ -s scan.txt ]; then
   {
     echo '### Диагностика'
     echo '```'
-    head -200 scan.txt
+    head -400 scan.txt
     echo '```'
   } >> "$GITHUB_STEP_SUMMARY"
 fi
