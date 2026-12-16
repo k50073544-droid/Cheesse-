@@ -31,32 +31,27 @@ object Crypto {
         return b
     }
 
-    fun keypair(): KeyPair {
-        val kp = sodium.cryptoBoxKeypair()!!
-        return KeyPair(kp.publicKey.asBytes, kp.secretKey.asBytes)
-    }
+    // KeyPair из lazysodium уже содержит Key — ByteArray в конструктор не подходит
+    fun keypair(): KeyPair = sodium.cryptoBoxKeypair()
 
-    // crypto_box_beforenm: возвращает int (0 = успех), ключ пишется в out-массив
+    // всё ниже возвращает Boolean (true = успех), а не int
     fun cryptoBoxBeforeNm(pubKey: ByteArray, secKey: ByteArray): ByteArray {
-        val k = ByteArray(32) // crypto_box_BEFORENMBYTES = 32
-        val res = sodium.cryptoBoxBeforeNm(k, pubKey, secKey)
-        if (res != 0) throw IllegalStateException("cryptoBoxBeforeNm failed")
+        val k = ByteArray(32) // crypto_box_BEFORENMBYTES
+        if (!sodium.cryptoBoxBeforeNm(k, pubKey, secKey))
+            throw IllegalStateException("cryptoBoxBeforeNm failed")
         return k
     }
 
-    // crypto_box_easy_afternm: возвращает int (0 = успех)
-    fun cryptoBoxAfterNm(message: ByteArray, nonce: ByteArray, k: ByteArray): ByteArray {
+    fun cryptoBoxAfterNm(message: ByteArray, n: ByteArray, k: ByteArray): ByteArray {
         val c = ByteArray(message.size + Box.MACBYTES)
-        val res = sodium.cryptoBoxEasyAfterNm(c, message, message.size.toLong(), nonce, k)
-        if (res != 0) throw IllegalStateException("cryptoBoxEasyAfterNm failed")
+        if (!sodium.cryptoBoxEasyAfterNm(c, message, message.size.toLong(), n, k))
+            throw IllegalStateException("cryptoBoxEasyAfterNm failed")
         return c
     }
 
-    // crypto_box_open_easy_afternm: возвращает int (0 = успех)
-    fun cryptoBoxOpenAfterNm(cipher: ByteArray, nonce: ByteArray, k: ByteArray): ByteArray? {
+    fun cryptoBoxOpenAfterNm(cipher: ByteArray, n: ByteArray, k: ByteArray): ByteArray? {
         if (cipher.size < Box.MACBYTES) return null
         val m = ByteArray(cipher.size - Box.MACBYTES)
-        val res = sodium.cryptoBoxOpenEasyAfterNm(m, cipher, cipher.size.toLong(), nonce, k)
-        return if (res == 0) m else null
+        return if (sodium.cryptoBoxOpenEasyAfterNm(m, cipher, cipher.size.toLong(), n, k)) m else null
     }
 }
