@@ -14,16 +14,20 @@ OLD = bytes.fromhex("5C344B84451436796B735CB62EE38DF813A31798D21294F8C05E0F2B4CA
 
 ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+ED25519_SPKI_B64 = base64.b64encode(ED25519_SPKI)
 
 
 def patch_blob(blob, new):
     """Меняет все известные представления OLD. Возвращает (blob, число замен)."""
     total = 0
+    old_der = ED25519_SPKI + OLD
+    new_der = ED25519_SPKI + new
     pairs = [
         (OLD, new),
         (OLD.hex().encode(), new.hex().encode()),
         (OLD.hex().upper().encode(), new.hex().upper().encode()),
         (base64.b64encode(OLD), base64.b64encode(new)),
+        (base64.b64encode(old_der), base64.b64encode(new_der)),
     ]
     for a, b in pairs:
         c = blob.count(a)
@@ -31,7 +35,6 @@ def patch_blob(blob, new):
             total += c
             blob = blob.replace(a, b)
 
-    # ключ внутри DER-обёртки Ed25519 (SPKI): 302a300506032b6570032100 + 32 байта
     i = 0
     while True:
         i = blob.find(ED25519_SPKI, i)
@@ -49,19 +52,30 @@ def scan(path):
     """Показать всё, что похоже на ключ. Для диагностики."""
     with zipfile.ZipFile(path) as z:
         for n in z.namelist():
-            if not n.endswith((".apk", ".so", ".dex", ".json")):
+            if not n.endswith((".apk", ".so", ".dex", ".json", ".txt", ".bin")):
                 continue
             try:
                 d = z.read(n)
             except Exception:
                 continue
-            if OLD in d:
-                print(f"[OLD-raw] {n}: {d.count(OLD)}")
-            if OLD.hex().encode() in d:
-                print(f"[OLD-hex] {n}: {d.count(OLD.hex().encode())}")
+            for label, needle in (
+                ("OLD-raw", OLD),
+                ("OLD-hex", OLD.hex().encode()),
+                ("OLD-b64", base64.b64encode(OLD)),
+            ):
+                c = d.count(needle)
+                if c:
+                    print(f"[{label}] {n}: {c}")
             for m in re.finditer(re.escape(ED25519_SPKI), d):
-                s = m.end()
-                print(f"[ed25519-spki] {n} @{m.start()}: {d[s:s + 32].hex()}")
+                print(f"[ed25519-spki] {n} @{m.start()}: {d[m.end():m.end() + 32].hex()}")
+            for m in re.finditer(re.escape(ED25519_SPKI_B64), d):
+                raw = d[m.start():m.start() + 60]
+                try:
+                    dec = base64.b64decode(raw + b"=" * (-len(raw) % 4))
+                except Exception:
+                    continue
+                if len(dec) >= 44:
+                    print(f"[ed25519-spki-b64] {n} @{m.start()}: {dec[12:44].hex()}")
             for m in re.finditer(re.escape(P256_SPKI), d):
                 print(f"[p256-spki] {n} @{m.start()}: {d[m.end():m.end() + 65].hex()}")
     return 0
@@ -92,12 +106,13 @@ def main():
         total = 0
         for n in names:
             data = zin.read(n)
-            if is_bundle and n.endswith(".apk"):
-                data, k = patch_blob(data, new)
-                if k:
-                    print(f"  {n}: {k}")
-                total += k
-            elif not is_bundle:
+            if is_bundle:
+                if n.endswith(".apk"):
+                    data, k = patch_blob(data, new)
+                    if k:
+                        print(f"  {n}: {k}")
+                    total += k
+            else:
                 data, k = patch_blob(data, new)
                 total += k
             p = os.path.join(outdir, n) if is_bundle else base + ".apk"
