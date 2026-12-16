@@ -2,6 +2,7 @@ package ai.venice.bsbot
 
 import com.goterl.lazysodium.LazySodiumAndroid
 import com.goterl.lazysodium.SodiumAndroid
+import com.goterl.lazysodium.interfaces.Box
 import com.goterl.lazysodium.utils.KeyPair
 import java.security.SecureRandom
 
@@ -33,5 +34,26 @@ object Crypto {
     fun keypair(): KeyPair {
         val kp = sodium.cryptoBoxKeypair()!!
         return KeyPair(kp.publicKey.asBytes, kp.secretKey.asBytes)
+    }
+
+    // --- Обёртки, которых не хватало ---
+
+    fun cryptoBoxBeforeNm(pubKey: ByteArray, secKey: ByteArray): ByteArray {
+        val k = ByteArray(Box.BEFORENM_BYTES) // 32 байта
+        sodium.cryptoBoxBeforeNm(k, pubKey, secKey)
+        return k
+    }
+
+    fun cryptoBoxAfterNm(message: ByteArray, nonce: ByteArray, k: ByteArray): ByteArray {
+        val c = ByteArray(message.size + Box.MACBYTES)
+        sodium.cryptoBoxEasyAfterNm(c, message, message.size.toLong(), nonce, k)
+        return c
+    }
+
+    fun cryptoBoxOpenAfterNm(cipher: ByteArray, nonce: ByteArray, k: ByteArray): ByteArray? {
+        if (cipher.size < Box.MACBYTES) return null
+        val m = ByteArray(cipher.size - Box.MACBYTES)
+        val res = sodium.cryptoBoxOpenEasyAfterNm(m, cipher, cipher.size.toLong(), nonce, k)
+        return if (res == 0) m else null
     }
 }
