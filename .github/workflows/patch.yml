@@ -7,9 +7,9 @@ on:
         required: true
         default: "fd0249977b75c6fa1391482fa9a21e3c5ee822ffa84551952aa7a1920454ee23"
       urls:
-        description: "Ссылка на XAPK или имя пакета"
+        description: "Ссылка на XAPK, имя пакета или несколько через запятую"
         required: true
-        default: "https://d.apkpure.net/b/XAPK/com.supercell.brawlstars?version=latest"
+        default: "com.supercell.brawlstars"
 permissions:
   contents: write
 concurrency:
@@ -34,7 +34,8 @@ jobs:
       - name: sign
         if: always()
         run: bash scripts/run_sign.sh
-      - uses: actions/upload-artifact@v4
+      - name: artifact apk
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: game-patched
@@ -42,12 +43,15 @@ jobs:
           path: |
             out/*.apk
             out/*.xapk
-      - uses: actions/upload-artifact@v4
+      - name: artifact diagnostics
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: diagnostics
           if-no-files-found: ignore
-          path: scan.txt
+          path: |
+            scan.txt
+            out/dump
       - name: verify
         if: always()
         run: bash scripts/run_verify.sh
