@@ -1,38 +1,55 @@
 package ai.venice.bsbot
 
-import android.app.*
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.*
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import kotlin.concurrent.thread
 
 class DnsVpn : VpnService() {
-    companion object { @Volatile var running = false }
+    companion object {
+        const val HOST = "game.brawlstarsgame.com"
+        @Volatile var running = false
+    }
+
     private var fd: ParcelFileDescriptor? = null
 
+    // ответ на A-запрос: game.brawlstarsgame.com -> 127.0.0.1
+    private val answer = byteArrayOf(
+        0xC0.toByte(), 0x0C, 0, 1, 0, 1, 0, 0, 0, 0x3C, 0, 4, 127, 0, 0, 1
+    )
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        running = true
+        if (running) return START_STICKY
         startForeground(7, Notif.build(this, "DNS-режим активен"))
-        fd = Builder()
+        val p = Builder()
             .addAddress("10.11.12.1", 32)
             .addDnsServer("10.11.12.2")
             .addRoute("10.11.12.2", 32)
             .addDisallowedApplication(packageName)
             .setSession("bsbot-dns")
             .establish()
+        if (p == null) { stopSelf(); return START_NOT_STICKY }
+        fd = p
+        running = true
         thread { loop() }
         return START_STICKY
     }
 
     private fun loop() {
-        val input = FileInputStream(fd!!.fileDescriptor)
-        val output = FileOutputStream(fd!!.fileDescriptor)
+        val f = fd ?: return
+        val input = FileInputStream(f.fileDescriptor)
+        val output = FileOutputStream(f.fileDescriptor)
         val buf = ByteArray(4096)
-        while (true) {
+        while (running) {
             val n = try { input.read(buf) } catch (e: Exception) { break }
             if (n <= 0) continue
             val pkt = buf.copyOf(n)
@@ -41,25 +58,36 @@ class DnsVpn : VpnService() {
     }
 
     private fun reply(pkt: ByteArray, out: FileOutputStream) {
-        val dnsOff = (pkt[0].toInt() and 0x0F) * 4 + 16
-        if (pkt.size < dnsOff + 12) return
+        if (pkt.size < 28) return
+        val dnsOff = (pkt[0].toInt() and 0x0F) * 4 + 8
+        if (dnsOff + 12 > pkt.size) return
+
         var i = dnsOff + 12
         val sb = StringBuilder()
-        while (i < pkt.size && pkt[i].toInt() != 0) { sb.append(pkt[i].toInt().toChar()); i++ }
-        val rewrite = sb.toString() == "game.brawlstarsgame.com"
-        val answers: ByteArray = if (rewrite) {
-            byteArrayOf(
-                0xC0.toByte(), 0x0C, 0, 1, 0, 1, 0, 0, 0, 0x3C, 0, 4, 127, 0, 0, 1
-            )
+        while (i < pkt.size && pkt[i].toInt() != 0) {
+            val l = pkt[i].toInt() and 0xFF
+            if (i + 1 + l > pkt.size) return
+            sb.append(String(pkt, i + 1, l))
+            i += 1 + l
+        }
+        if (i + 5 > pkt.size) return
+        val qEnd = i + 5
+        val qType = ((pkt[i + 1].toInt() and 0xFF) shl 8) or (pkt[i + 2].toInt() and 0xFF)
+
+        val dns: ByteArray = if (sb.toString() == HOST) {
+            val hdr = pkt.copyOfRange(dnsOff, dnsOff + 12)
+            hdr[2] = 0x81.toByte(); hdr[3] = 0x80.toByte()
+            hdr[6] = 0.toByte()
+            hdr[7] = if (qType == 1) 1.toByte() else 0.toByte()
+            hdr[8] = 0.toByte(); hdr[9] = 0.toByte()
+            hdr[10] = 0.toByte(); hdr[11] = 0.toByte()
+            // AAAA и прочее отдаём пустым ответом, чтобы игра не ушла по IPv6
+            val a = if (qType == 1) answer else ByteArray(0)
+            hdr + pkt.copyOfRange(dnsOff + 12, qEnd) + a
         } else {
             forward(pkt, dnsOff, pkt.size - dnsOff) ?: return
         }
-        val qEnd = i + 5
-        val header = pkt.copyOfRange(0, dnsOff)
-        header[2] = 0x81.toByte(); header[3] = 0x80.toByte()
-        header[6] = 0; header[7] = 1
-        header[8] = 0; header[9] = 0; header[10] = 0; header[11] = 0
-        send(header + pkt.copyOfRange(dnsOff, qEnd) + answers, out)
+        send(pkt, dns, out)
     }
 
     private fun forward(pkt: ByteArray, off: Int, len: Int): ByteArray? = try {
@@ -73,21 +101,41 @@ class DnsVpn : VpnService() {
         }
     } catch (e: Exception) { null }
 
-    private fun send(dns: ByteArray, out: FileOutputStream) {
+    private fun send(req: ByteArray, dns: ByteArray, out: FileOutputStream) {
         val total = 28 + dns.size
         val p = ByteArray(total)
-        p[0] = 0x45; p[2] = (total ushr 8).toByte(); p[3] = total.toByte()
+        p[0] = 0x45
+        p[2] = (total ushr 8).toByte(); p[3] = total.toByte()
+        p[6] = 0x40
         p[8] = 64; p[9] = 17
-        p[12] = 10; p[13] = 11; p[14] = 12; p[15] = 2
-        p[16] = 127; p[17] = 0; p[18] = 0; p[19] = 1
-        p[20] = 0x04; p[21] = 0xD2; p[22] = 0; p[23] = 0x35
+        // src = адрес DNS-сервера из запроса, dst = отправитель запроса
+        System.arraycopy(req, 16, p, 12, 4)
+        System.arraycopy(req, 12, p, 16, 4)
+        // порты меняем местами
+        System.arraycopy(req, 22, p, 20, 2)
+        System.arraycopy(req, 20, p, 22, 2)
         val udpLen = 8 + dns.size
         p[24] = (udpLen ushr 8).toByte(); p[25] = udpLen.toByte()
+        p[28] = 0; p[29] = 0 // UDP-чексумма не считается, для IPv4 допустимо
         System.arraycopy(dns, 0, p, 28, dns.size)
+
+        var sum = 0
+        var k = 0
+        while (k < 20) { sum += ((p[k].toInt() and 0xFF) shl 8) or (p[k + 1].toInt() and 0xFF); k += 2 }
+        while ((sum shr 16) != 0) sum = (sum and 0xFFFF) + (sum shr 16)
+        val ck = sum.inv() and 0xFFFF
+        p[10] = (ck ushr 8).toByte(); p[11] = ck.toByte()
+
         runCatching { out.write(p) }
     }
 
-    override fun onDestroy() { running = false; runCatching { fd?.close() }; super.onDestroy() }
+    override fun onRevoke() { stopSelf() }
+
+    override fun onDestroy() {
+        running = false
+        runCatching { fd?.close() }
+        super.onDestroy()
+    }
 }
 
 object Notif {
