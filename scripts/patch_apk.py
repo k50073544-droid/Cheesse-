@@ -5,6 +5,7 @@
     patch_apk.py --scan <вход>
 """
 import base64
+import io
 import os
 import re
 import sys
@@ -16,9 +17,10 @@ ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 ED25519_SPKI_B64 = base64.b64encode(ED25519_SPKI)
 
+MAXLINES = 400
+
 
 def patch_blob(blob, new):
-    """Меняет все известные представления OLD. Возвращает (blob, число замен)."""
     total = 0
     old_der = ED25519_SPKI + OLD
     new_der = ED25519_SPKI + new
@@ -48,36 +50,79 @@ def patch_blob(blob, new):
     return blob, total
 
 
-def scan(path):
-    """Показать всё, что похоже на ключ. Для диагностики."""
-    with zipfile.ZipFile(path) as z:
-        for n in z.namelist():
-            if not n.endswith((".apk", ".so", ".dex", ".json", ".txt", ".bin")):
-                continue
+# ---------- диагностика ----------
+
+def hit(out, line):
+    if len(out) < MAXLINES:
+        out.append(line)
+
+
+def scan_bytes(where, d, out):
+    for label, needle in (
+        ("OLD-raw", OLD),
+        ("OLD-hex", OLD.hex().encode()),
+        ("OLD-hexU", OLD.hex().upper().encode()),
+        ("OLD-b64", base64.b64encode(OLD)),
+    ):
+        c = d.count(needle)
+        if c:
+            hit(out, f"[{label}] {where}: {c}")
+    for m in re.finditer(re.escape(ED25519_SPKI), d):
+        s = m.end()
+        hit(out, f"[ed25519-spki] {where} @{m.start()}: {d[s:s + 32].hex()}")
+        hit(out, f"    ctx {where} @{m.start()}: "
+                 f"{d[max(0, m.start() - 12):s + 44].hex()}")
+    for m in re.finditer(re.escape(P256_SPKI), d):
+        hit(out, f"[p256-spki] {where} @{m.start()}: {d[m.end():m.end() + 65].hex()}")
+    for m in re.finditer(re.escape(ED25519_SPKI_B64), d):
+        raw = d[m.start():m.start() + 60]
+        try:
+            dec = base64.b64decode(raw + b"=" * (-len(raw) % 4))
+        except Exception:
+            continue
+        if len(dec) >= 44:
+            hit(out, f"[ed25519-spki-b64] {where} @{m.start()}: {dec[12:44].hex()}")
+
+
+def scan_zip(zf, prefix, out, depth=0):
+    for info in zf.infolist():
+        n = info.filename
+        where = f"{prefix}!{n}"
+        low = n.lower()
+
+        if low.endswith(".apk") and depth < 2:
             try:
-                d = z.read(n)
+                inner = zipfile.ZipFile(io.BytesIO(zf.read(n)))
+            except Exception as e:
+                hit(out, f"[!apk] {where}: не открылся ({e})")
+                continue
+            with inner:
+                for e in inner.infolist():
+                    if e.filename.startswith("lib/"):
+                        hit(out, f"[lib] {where}!{e.filename} size={e.file_size} "
+                                 f"stored={e.compress_type == 0}")
+                scan_zip(inner, where, out, depth + 1)
+            continue
+
+        if low.endswith((".so", ".dex", ".json", ".txt", ".bin", ".dat", ".xml")) \
+                or info.file_size < 2_000_000:
+            try:
+                d = zf.read(n)
             except Exception:
                 continue
-            for label, needle in (
-                ("OLD-raw", OLD),
-                ("OLD-hex", OLD.hex().encode()),
-                ("OLD-b64", base64.b64encode(OLD)),
-            ):
-                c = d.count(needle)
-                if c:
-                    print(f"[{label}] {n}: {c}")
-            for m in re.finditer(re.escape(ED25519_SPKI), d):
-                print(f"[ed25519-spki] {n} @{m.start()}: {d[m.end():m.end() + 32].hex()}")
-            for m in re.finditer(re.escape(ED25519_SPKI_B64), d):
-                raw = d[m.start():m.start() + 60]
-                try:
-                    dec = base64.b64decode(raw + b"=" * (-len(raw) % 4))
-                except Exception:
-                    continue
-                if len(dec) >= 44:
-                    print(f"[ed25519-spki-b64] {n} @{m.start()}: {dec[12:44].hex()}")
-            for m in re.finditer(re.escape(P256_SPKI), d):
-                print(f"[p256-spki] {n} @{m.start()}: {d[m.end():m.end() + 65].hex()}")
+            scan_bytes(where, d, out)
+
+
+def scan(path):
+    out = []
+    with zipfile.ZipFile(path) as z:
+        hit(out, f"файл: {path}")
+        for info in z.infolist():
+            if info.filename.endswith((".apk", ".obb", ".json", ".txt", ".bin")):
+                hit(out, f"[top] {info.filename} size={info.file_size} "
+                         f"stored={info.compress_type == 0}")
+        scan_zip(z, "root", out)
+    print("\n".join(out) if out else "ничего не найдено")
     return 0
 
 
