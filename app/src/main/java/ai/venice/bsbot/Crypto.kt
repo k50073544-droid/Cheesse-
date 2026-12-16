@@ -1,8 +1,10 @@
 package ai.venice.bsbot
 
+import android.content.Context
 import com.goterl.lazysodium.LazySodiumAndroid
 import com.goterl.lazysodium.SodiumAndroid
 import com.goterl.lazysodium.interfaces.Box
+import com.goterl.lazysodium.utils.Key
 import com.goterl.lazysodium.utils.KeyPair
 import java.security.SecureRandom
 
@@ -10,6 +12,8 @@ object Crypto {
     val sodium = LazySodiumAndroid(SodiumAndroid())
     val rnd = SecureRandom()
     val GAME_PUB = hex("5C344B84451436796B735CB62EE38DF813A31798D21294F8C05E0F2B4CA4C047")
+
+    @Volatile private var deviceKp: KeyPair? = null
 
     fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     fun ByteArray.hx() = joinToString("") { "%02x".format(it) }
@@ -31,10 +35,30 @@ object Crypto {
         return b
     }
 
-    // KeyPair из lazysodium уже содержит Key — ByteArray в конструктор не подходит
     fun keypair(): KeyPair = sodium.cryptoBoxKeypair()
 
-    // всё ниже возвращает Boolean (true = успех), а не int
+    // Ключ устройства: один на всё время, хранится в prefs.
+    // Иначе каждое нажатие «Мой ключ для патча» давало новую пару и пропатченная игра не пускала.
+    fun device(ctx: Context? = null): KeyPair {
+        deviceKp?.let { return it }
+        if (ctx != null) {
+            val p = ctx.getSharedPreferences("keys", 0)
+            val sk = p.getString("sk", null)
+            val pk = p.getString("pk", null)
+            if (sk != null && pk != null) {
+                val kp = KeyPair(Key.fromBytes(hex(pk)), Key.fromBytes(hex(sk)))
+                deviceKp = kp
+                return kp
+            }
+            val kp = keypair()
+            p.edit().putString("sk", kp.secretKey.asBytes.hx())
+                .putString("pk", kp.publicKey.asBytes.hx()).apply()
+            deviceKp = kp
+            return kp
+        }
+        return keypair()
+    }
+
     fun cryptoBoxBeforeNm(pubKey: ByteArray, secKey: ByteArray): ByteArray {
         val k = ByteArray(32) // crypto_box_BEFORENMBYTES
         if (!sodium.cryptoBoxBeforeNm(k, pubKey, secKey))
