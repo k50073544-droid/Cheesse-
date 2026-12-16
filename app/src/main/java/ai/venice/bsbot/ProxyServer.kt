@@ -31,6 +31,8 @@ fun resolveDirect(host: String): InetAddress {
 }
 
 class Side {
+    // device() без аргумента берёт сохранённую пару через контекст приложения,
+    // поэтому ключ здесь всегда тот же, что показан в «Мой ключ для патча».
     val kp: KeyPair = Crypto.device()
     val pub: ByteArray = kp.publicKey.asBytes
     var key: ByteArray? = null
@@ -50,6 +52,7 @@ object ProxyServer {
 
     fun start() {
         if (running) return
+        Crypto.device()   // прогреть ключ до первого коннекта
         running = true
         runCatching {
             server = ServerSocket().apply {
