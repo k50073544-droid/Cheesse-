@@ -1,0 +1,36 @@
+name: patch-game-apk
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey: { description: "Ключ из приложения", required: true }
+      urls: { description: "Прямые ссылки на APK/XAPK игры", required: true }
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+      - run: |
+          mkdir -p out in; i=0
+          for u in ${{ inputs.urls }}; do
+            i=$((i+1)); curl -sL "$u" -o "in/$i.bin"
+            python3 scripts/patch_apk.py "${{ inputs.pubkey }}" "in/$i.bin" "out/$i"
+          done
+          keytool -genkeypair -keystore ks.jks -storepass bsbot -keypass bsbot -alias k \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=bsbot"
+          for f in $(find out -name '*.apk'); do
+            apksigner sign --ks ks.jks --ks-pass pass:bsbot --key-pass pass:bsbot --out "$f.s" "$f" \
+              && mv "$f.s" "$f"
+          done
+          for d in out/*.x; do
+            [ -d "$d" ] || continue
+            n="${d%.x}"; (cd "$d" && zip -qr "../$(basename "$n").xapk" .)
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-patched
+          path: |
+            out/*.apk
+            out/*.xapk
