@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Полная разведка билда за один прогон: всё, что может понадобиться.
+"""Разведка пиннинга: склейка base64-потоков, пины, PEM, кандидаты.
 
     recon.py <вход> <каталог-дампов>
 """
 import base64
+import bisect
 import hashlib
 import io
 import os
@@ -13,30 +14,29 @@ import sys
 import zipfile
 
 FILE_CAP = 200 * 1024 * 1024
-LINES_CAP = 6000
-REF_CAP = 600
+LINES_CAP = 3000
+REF_CAP = 400
+MARK_CAP = 250
 
 ED = bytes.fromhex("302a300506032b6570032100")
 P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 RSA = bytes.fromhex("30820122300d06092a864886f70d01010105000382010f00")
 
-B64RUN = re.compile(rb"[A-Za-z0-9+/]{24,4096}={0,2}")
-B64STRICT = re.compile(rb"[A-Za-z0-9+/]{40,4096}={0,2}")
+RUN = re.compile(rb"[A-Za-z0-9+/]{16,}={0,2}")
 OKPIN = re.compile(rb"(?:sha256|sha1)/[A-Za-z0-9+/]{27,86}={0,2}")
 BEG = re.compile(rb"-----BEGIN ([A-Z ]{2,30})-----")
 END = re.compile(rb"-----END ([A-Z ]{2,30})-----")
 HEX = re.compile(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{64,256}(?![0-9a-fA-F])")
 MARK = re.compile(
-    rb"(?<![A-Za-z0-9_])(ed25519|Ed25519|ED25519|curve25519|Curve25519|X25519"
-    rb"|spki|SPKI|PUBLIC KEY|pinning|pin-set|pin digest|sha256/|sha1/"
-    rb"|x509|X509|certificate|Certificate|ssl_pin|tls|TLS|MII)")
+    rb"(?<![A-Za-z0-9_])(ed25519|Ed25519|ED25519|curve25519|X25519|spki|SPKI"
+    rb"|PUBLIC KEY|pinning|pin-set|sha256/|x509|X509|CertificatePinner"
+    rb"|certificate|ssl_pin|MII)")
 
 DUMP_ALWAYS = (".so", "classes.dex", "classes2.dex", "classes3.dex")
-DUMP_NAMES = ("network_security_config.xml", "AndroidManifest.xml",
-              "manifest.json", "info.json")
+DUMP_NAMES = ("network_security_config.xml", "AndroidManifest.xml")
 
-stats = {k: 0 for k in ("spki", "p256", "rsa", "cert", "raw32", "okpin",
-                        "pem", "hex", "mark", "ref", "dump")}
+stats = {k: 0 for k in ("ed", "p256", "rsa", "cert", "okpin", "pem",
+                        "mark", "hex", "ref", "dump")}
 sec = {}
 lines = 0
 
@@ -64,57 +64,78 @@ def save(outdir, name, d):
     stats["dump"] += 1
 
 
-def classify(where, m, der, d, outdir):
-    if der[:12] == ED and len(der) == 44:
-        stats["spki"] += 1
-        add("SPKI", f"[spki-ed25519 #{stats['spki']}] {where} @{m.start()} b64={len(m.group())}")
-        add("SPKI", "  key: " + der[12:].hex())
-    elif der[:19] == P256 and len(der) == 91:
-        stats["p256"] += 1
-        add("SPKI", f"[spki-p256 #{stats['p256']}] {where} @{m.start()} b64={len(m.group())}")
-        add("SPKI", "  key: " + der[19:].hex())
-    elif der[:len(RSA)] == RSA:
-        stats["rsa"] += 1
-        add("SPKI", f"[spki-rsa #{stats['rsa']}] {where} @{m.start()} der={len(der)}")
-    elif der[:2] == b"\x30\x82" and 200 <= len(der) <= 6000:
-        stats["cert"] += 1
-        add("SPKI", f"[cert-der #{stats['cert']}] {where} @{m.start()} der={len(der)} "
-                    f"sha256={hashlib.sha256(der).hexdigest()}")
-        add("SPKI", "  текст: " + asc(der[36:260]))
-    elif len(der) == 32 and der.strip(b"\0"):
-        stats["raw32"] += 1
-        add("SPKI", f"[raw32 #{stats['raw32']}] {where} @{m.start()} b64={len(m.group())}")
-        add("SPKI", "  key: " + der.hex())
-    else:
-        return False
-    add("SPKI", "  hex: " + ctx(d, m.start(), m.end()).hex())
-    add("SPKI", "  txt: " + asc(ctx(d, m.start(), m.end())))
-    save(outdir, f"cand{stats['spki'] + stats['p256'] + stats['cert'] + stats['raw32']}.bin",
-         ctx(d, m.start(), m.end(), 512))
-    return True
+def stream(where, d, outdir, tag):
+    """Склеивает подряд идущие base64-строки и ищет DER-префиксы."""
+    parts, offs, cur = [], [], 0
+    for m in RUN.finditer(d):
+        run = m.group()
+        try:
+            der = base64.b64decode(run + b"=" * (-len(run) % 4), validate=False)
+        except Exception:
+            continue
+        if not der:
+            continue
+        parts.append(der)
+        offs.append((cur, cur + len(der), m.start(), m.end(), run))
+        cur += len(der)
+    if not parts:
+        return
+    blob = b"".join(parts)
+    starts = [o[0] for o in offs]
+
+    def report(kind, i, size):
+        key = blob[i:i + size]
+        j = bisect.bisect_right(starts, i) - 1
+        first = offs[j]
+        last = first
+        for o in offs[j:]:
+            if o[0] >= i + size:
+                break
+            last = o
+        n = stats[kind] + 1
+        stats[kind] = n
+        add("SPKI", f"[{kind} #{n}] {where} @{first[2]}-{last[3]} "
+                    f"строк={bisect.bisect_right(starts, i + size - 1) - j} "
+                    f"({tag})")
+        add("SPKI", "  DER: " + key.hex())
+        add("SPKI", "  SHA256: " + hashlib.sha256(key).hexdigest())
+        add("SPKI", "  текст: " + asc(key[:220]))
+        for o in offs[j:]:
+            if o[0] >= i + size:
+                break
+            add("SPKI", f"  строка @{o[2]}: {o[4][:80].decode('latin-1')}")
+        add("SPKI", "  ctx: " + ctx(d, first[2], last[3]).hex())
+        save(outdir, f"{kind}{n}.bin", ctx(d, first[2], last[3], 512))
+
+    for pre, kind, size in ((ED, "ed", 44), (P256, "p256", 91)):
+        i = blob.find(pre)
+        while i >= 0:
+            if i + size <= len(blob):
+                report(kind, i, size)
+            i = blob.find(pre, i + 1)
+
+    i = blob.find(b"\x30\x82")
+    while i >= 0:
+        if i + 4 <= len(blob):
+            ln = int.from_bytes(blob[i + 2:i + 4], "big")
+            if 200 <= ln <= 6000 and i + 4 + ln <= len(blob):
+                stats["cert"] += 1
+                report("cert", i, 4 + ln)
+        i = blob.find(b"\x30\x82", i + 1)
 
 
 def check(where, d, outdir, deep):
-    rx = B64RUN if deep else B64STRICT
-    for m in rx.finditer(d):
-        run = m.group()
-        der = b""
-        for pad in range(3):
-            try:
-                der = base64.b64decode(run + b"=" * pad, validate=True)
-            except Exception:
-                continue
-            break
-        if der:
-            classify(where, m, der, d, outdir)
+    stream(where, d, outdir, "ascii")
+    if deep:
+        stream(where, re.sub(rb"(?<=[\x20-\x7e])\x00", b"", d), outdir, "utf16")
 
     for m in OKPIN.finditer(d):
         stats["okpin"] += 1
         add("OKHTTP", f"[pin] {where} @{m.start()}: {m.group().decode('latin-1')}")
         add("OKHTTP", "  txt: " + asc(ctx(d, m.start(), m.end())))
 
-    for label, rx2 in (("begin", BEG), ("end", END)):
-        for m in rx2.finditer(d):
+    for label, rx in (("begin", BEG), ("end", END)):
+        for m in rx.finditer(d):
             stats["pem"] += 1
             add("PEM", f"[{label}] {where} @{m.start()} {m.group().decode()}")
             add("PEM", "  hex: " + ctx(d, m.start(), m.end()).hex())
@@ -123,15 +144,15 @@ def check(where, d, outdir, deep):
     if deep:
         for m in MARK.finditer(d):
             stats["mark"] += 1
-            if stats["mark"] > 400:
+            if stats["mark"] > MARK_CAP:
                 break
             add("СТРОКИ", f"[{m.group().decode('latin-1')}] {where} @{m.start()}")
             add("СТРОКИ", "  txt: " + asc(ctx(d, m.start(), m.end(), 48)))
         for m in HEX.finditer(d):
             stats["hex"] += 1
-            if stats["hex"] > 200:
+            if stats["hex"] > 120:
                 break
-            add("HEX", f"[hex{len(m.group())}] {where} @{m.start()}: {m.group().decode()[:160]}")
+            add("HEX", f"[hex] {where} @{m.start()}: {m.group().decode()[:160]}")
 
 
 def elf_sections(elf):
@@ -179,14 +200,7 @@ def check_elf(where, elf):
     starts = [s[0] for s in spans]
 
     def locate(t):
-        lo, hi = 0, len(starts) - 1
-        i = -1
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            if starts[mid] <= t:
-                i, lo = mid, mid + 1
-            else:
-                hi = mid - 1
+        i = bisect.bisect_right(starts, t) - 1
         if i < 0:
             return None
         a, b, dn, do = spans[i]
@@ -224,7 +238,6 @@ def walk(zf, prefix, outdir, depth=0):
         n = info.filename
         where = f"{prefix}!{n}"
         if n.endswith(".obb"):
-            add("ФАЙЛЫ", f"[obb] {where} {info.file_size}")
             continue
         if n.endswith(".apk") and depth < 2:
             try:
@@ -234,8 +247,7 @@ def walk(zf, prefix, outdir, depth=0):
             with inner:
                 walk(inner, where, outdir, depth + 1)
             continue
-        add("ФАЙЛЫ", f"{where} size={info.file_size} "
-                     f"stored={info.compress_type == 0} crc={info.CRC:08x}")
+        add("ФАЙЛЫ", f"{where} size={info.file_size} stored={info.compress_type == 0}")
         if info.file_size > FILE_CAP:
             continue
         try:
@@ -243,12 +255,11 @@ def walk(zf, prefix, outdir, depth=0):
         except Exception:
             continue
         low = n.lower()
-        deep = low.endswith((".so", ".dex", ".json", ".xml", ".txt", ".dat", ".sc", ".bin"))
+        deep = low.endswith((".so", ".dex", ".json", ".xml", ".txt", ".dat", ".bin"))
         check(where, d, outdir, deep)
         if low.endswith(".so"):
             check_elf(where, d)
-        if low.endswith(DUMP_ALWAYS) or n.endswith(DUMP_NAMES) \
-                or low.startswith(("res/xml/", "assets/")) and info.file_size < 300_000:
+        if low.endswith(DUMP_ALWAYS) or n.endswith(DUMP_NAMES):
             save(outdir, where.replace("root!", "").replace("!", "__")
                  .replace("/", "_"), d)
 
@@ -257,13 +268,9 @@ def main():
     src, outdir = sys.argv[1], sys.argv[2]
     with zipfile.ZipFile(src) as z:
         walk(z, "root", outdir)
-
     print("### СВОДКА")
     print(" ".join(f"{k}={v}" for k, v in stats.items()))
-    print("\n### ПОДСКАЗКИ")
-    print("spki>0 — пиннинг по ed25519, правим base64 в libapp.so")
-    print("okpin>0 — пиннинг OkHttp, правим dex")
-    print("cert>0 — пиннится сертификат, нужен свой той же длины")
+    print("ed/p256/cert>0 — найден пиннинг, патчим указанные строки")
     for s in ("SPKI", "OKHTTP", "PEM", "СТРОКИ", "HEX", "ELF", "ФАЙЛЫ"):
         print(f"\n### {s}")
         for line in sec.get(s, []):
