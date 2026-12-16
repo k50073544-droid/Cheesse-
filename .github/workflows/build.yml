@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+env:
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+  ANDROID_HOME: /usr/local/lib/android/sdk
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -12,12 +15,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: sdk
+        run: |
+          SDK=$ANDROID_SDK_ROOT
+          SM=$(find "$SDK" -name sdkmanager -type f | head -1)
+          echo "sdkmanager: $SM"
+          yes | "$SM" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
+          yes | "$SM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
+          echo "sdk.dir=$SDK" > local.properties
+          ls "$SDK/platforms" || true
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.2'
-      - name: sdk
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
       - name: build
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
