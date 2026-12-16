@@ -1,13 +1,13 @@
-name: patch-game-apk
+name: build-all
 on:
   workflow_dispatch:
     inputs:
       pubkey:
-        description: "Ключ из приложения (64 hex-символа)"
+        description: "Ключ из приложения (64 hex)"
         required: true
         default: "fd0249977b75c6fa1391482fa9a21e3c5ee822ffa84551952aa7a1920454ee23"
       urls:
-        description: "Ссылка на XAPK, имя пакета или несколько через запятую"
+        description: "Ссылка на XAPK / имя пакета, можно несколько через запятую"
         required: true
         default: "com.supercell.brawlstars"
 permissions:
@@ -26,24 +26,41 @@ jobs:
         run: bash scripts/run_sdk.sh
       - name: deps
         run: python3 -m pip install --quiet --upgrade curl_cffi
-      - name: patch
-        env:
-          PUBKEY: ${{ inputs.pubkey }}
-          URLS: ${{ inputs.urls }}
+      - name: selftest
+        run: python3 scripts/patch_libg.py --selftest
+      - name: prepare
+        env: { URLS: "${{ inputs.urls }}" }
+        run: bash scripts/run_prepare.sh
+      - name: game key
+        run: |
+          K=$(cat out/KEY1 2>/dev/null || true)
+          if [ -n "$K" ] && [ "${#K}" -eq 64 ]; then
+            printf 'package ai.venice.bsbot\n\nobject GameKey {\n    const val HEX = "%s"\n}\n' "$K" \
+              > app/src/main/java/ai/venice/bsbot/GameKey.kt
+            echo "встроен ключ: $K"
+          else
+            echo "::warning::ключ не найден, остаётся $(grep -o '"[0-9a-f]*"' app/src/main/java/ai/venice/bsbot/GameKey.kt)"
+          fi
+          cat app/src/main/java/ai/venice/bsbot/GameKey.kt
+      - name: build bot
+        run: gradle assembleDebug --no-daemon
+      - name: patch game
+        env: { PUBKEY: "${{ inputs.pubkey }}" }
         run: bash scripts/run_patch.sh
       - name: sign
         if: always()
         run: bash scripts/run_sign.sh
-      - name: artifact apk
+      - name: artifact
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: game-patched
+          name: all-builds
           if-no-files-found: warn
           path: |
             out/*.apk
             out/*.xapk
-      - name: artifact diagnostics
+            app/build/outputs/apk/debug/*.apk
+      - name: diagnostics
         uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,3 +82,4 @@ jobs:
           files: |
             out/*.apk
             out/*.xapk
+            app/build/outputs/apk/debug/*.apk
