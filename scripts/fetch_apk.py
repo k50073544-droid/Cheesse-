@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Надёжное скачивание XAPK/APK с APKPure.
-
-d.apkpure.com отдаёт 403 обычному curl (Cloudflare + отпечаток TLS),
-поэтому качаем через curl_cffi с браузерным отпечатком, перебираем
-зеркала и проверяем, что пришёл настоящий zip.
+"""Скачивание XAPK/APK с APKPure через браузерный отпечаток TLS.
 
     python3 scripts/fetch_apk.py "<ссылка|имя.пакета>" <куда-сохранить>
 """
-
 import os
 import re
 import sys
@@ -42,7 +37,6 @@ MIN_BYTES = 512 * 1024
 
 
 def get(url, **kw):
-    """GET с браузерным отпечатком, если есть curl_cffi."""
     imp = kw.pop("imp", "chrome124")
     if imp is not None:
         try:
@@ -65,7 +59,6 @@ def package_of(url):
 
 
 def from_api(pkg):
-    """Спросить у API прямые ссылки (может не ответить — не критично)."""
     url = ("https://api.pureapk.com/m/v3/cms/app_version"
            f"?hl=en-US&package_name={pkg}")
     try:
