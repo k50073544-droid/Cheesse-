@@ -93,8 +93,10 @@ class DumpPanel(private val act: AppCompatActivity) {
         if (checked.isEmpty()) {
             Toast.makeText(act, "Ничего не выбрано", Toast.LENGTH_SHORT).show(); return
         }
-        val out = File(act.getExternalFilesDir("out").apply { mkdirs() },
-            "bsbot-dumps-${System.currentTimeMillis()}.zip")
+        // getExternalFilesDir может вернуть null — берём внутреннюю папку
+        val outDir = act.getExternalFilesDir("out") ?: File(act.filesDir, "out")
+        outDir.mkdirs()
+        val out = File(outDir, "bsbot-dumps-${System.currentTimeMillis()}.zip")
         ZipOutputStream(out.outputStream().buffered()).use { z ->
             z.putNextEntry(ZipEntry("manifest.txt"))
             z.write(buildString {
