@@ -1,128 +1,106 @@
 #!/usr/bin/env python3
-"""Подмена публичного ключа в APK/XAPK.
+# -*- coding: utf-8 -*-
+"""Патч ключа в APK/XAPK с сохранением сжатия и выравниванием.
 
-    patch_apk.py <ключ 64 hex> <вход> <префикс выхода>
-    patch_apk.py --scan <вход>
+    patch_apk.py --scan  <вход>
+    patch_apk.py <ключ 64hex> <вход> <префикс выхода>
 """
-import base64
 import io
 import os
 import re
+import shutil
+import subprocess
 import sys
 import zipfile
 
-OLD = bytes.fromhex("5C344B84451436796B735CB62EE38DF813A31798D21294F8C05E0F2B4CA4C047")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import patch_libg as L
 
-ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
-P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
-ED25519_SPKI_B64 = base64.b64encode(ED25519_SPKI)
-
-MAXLINES = 400
+STALE = re.compile(r"^META-INF/(MANIFEST\.MF|.*\.(SF|RSA|DSA|EC))$", re.I)
 
 
-def patch_blob(blob, new):
+def zipalign():
+    for p in (os.environ.get("ZIPALIGN"),):
+        if p and os.path.isfile(p):
+            return p
+    for root in (os.environ.get("ANDROID_SDK_ROOT"), os.environ.get("ANDROID_HOME")):
+        if not root:
+            continue
+        for dp, _, fn in os.walk(root):
+            if "zipalign" in fn:
+                return os.path.join(dp, "zipalign")
+    return shutil.which("zipalign")
+
+
+def align(path):
+    zl = zipalign()
+    if not zl:
+        print("  zipalign не найден")
+        return
+    tmp = path + ".z"
+    for flags in (["-f", "-p", "-P", "16", "4"], ["-f", "-p", "4"]):
+        r = subprocess.run([zl] + flags + [path, tmp], capture_output=True)
+        if r.returncode == 0 and os.path.isfile(tmp):
+            os.replace(tmp, path)
+            return
+    print("  выравнивание не удалось")
+
+
+def patch_apk_bytes(data, key):
+    zin = zipfile.ZipFile(io.BytesIO(data))
+    buf = io.BytesIO()
     total = 0
-    old_der = ED25519_SPKI + OLD
-    new_der = ED25519_SPKI + new
-    pairs = [
-        (OLD, new),
-        (OLD.hex().encode(), new.hex().encode()),
-        (OLD.hex().upper().encode(), new.hex().upper().encode()),
-        (base64.b64encode(OLD), base64.b64encode(new)),
-        (base64.b64encode(old_der), base64.b64encode(new_der)),
-    ]
-    for a, b in pairs:
-        c = blob.count(a)
-        if c:
-            total += c
-            blob = blob.replace(a, b)
-
-    i = 0
-    while True:
-        i = blob.find(ED25519_SPKI, i)
-        if i < 0:
-            break
-        s = i + len(ED25519_SPKI)
-        if blob[s:s + 32] != new:
-            blob = blob[:s] + new + blob[s + 32:]
-            total += 1
-        i = s + 32
-    return blob, total
-
-
-# ---------- диагностика ----------
-
-def hit(out, line):
-    if len(out) < MAXLINES:
-        out.append(line)
-
-
-def scan_bytes(where, d, out):
-    for label, needle in (
-        ("OLD-raw", OLD),
-        ("OLD-hex", OLD.hex().encode()),
-        ("OLD-hexU", OLD.hex().upper().encode()),
-        ("OLD-b64", base64.b64encode(OLD)),
-    ):
-        c = d.count(needle)
-        if c:
-            hit(out, f"[{label}] {where}: {c}")
-    for m in re.finditer(re.escape(ED25519_SPKI), d):
-        s = m.end()
-        hit(out, f"[ed25519-spki] {where} @{m.start()}: {d[s:s + 32].hex()}")
-        hit(out, f"    ctx {where} @{m.start()}: "
-                 f"{d[max(0, m.start() - 12):s + 44].hex()}")
-    for m in re.finditer(re.escape(P256_SPKI), d):
-        hit(out, f"[p256-spki] {where} @{m.start()}: {d[m.end():m.end() + 65].hex()}")
-    for m in re.finditer(re.escape(ED25519_SPKI_B64), d):
-        raw = d[m.start():m.start() + 60]
-        try:
-            dec = base64.b64decode(raw + b"=" * (-len(raw) % 4))
-        except Exception:
-            continue
-        if len(dec) >= 44:
-            hit(out, f"[ed25519-spki-b64] {where} @{m.start()}: {dec[12:44].hex()}")
-
-
-def scan_zip(zf, prefix, out, depth=0):
-    for info in zf.infolist():
-        n = info.filename
-        where = f"{prefix}!{n}"
-        low = n.lower()
-
-        if low.endswith(".apk") and depth < 2:
-            try:
-                inner = zipfile.ZipFile(io.BytesIO(zf.read(n)))
-            except Exception as e:
-                hit(out, f"[!apk] {where}: не открылся ({e})")
+    with zipfile.ZipFile(buf, "w") as zout:
+        for info in zin.infolist():
+            if STALE.match(info.filename):
                 continue
-            with inner:
-                for e in inner.infolist():
-                    if e.filename.startswith("lib/"):
-                        hit(out, f"[lib] {where}!{e.filename} size={e.file_size} "
-                                 f"stored={e.compress_type == 0}")
-                scan_zip(inner, where, out, depth + 1)
-            continue
+            raw = zin.read(info.filename)
+            if info.filename.endswith("libg.so"):
+                raw, k = L.patch_bytes(raw, key)
+                if k:
+                    print(f"  {info.filename}: замен {k}")
+                total += k
+            zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            zi.compress_type = info.compress_type
+            zi.external_attr = info.external_attr
+            zout.writestr(zi, raw)
+    return buf.getvalue(), total
 
-        if low.endswith((".so", ".dex", ".json", ".txt", ".bin", ".dat", ".xml")) \
-                or info.file_size < 2_000_000:
-            try:
-                d = zf.read(n)
-            except Exception:
-                continue
-            scan_bytes(where, d, out)
+
+def verify(path, key):
+    with zipfile.ZipFile(path) as z:
+        for n in z.namelist():
+            if n.endswith("libg.so"):
+                d = z.read(n)
+                for off in L.blocks(d):
+                    if L.deobf(d[off:off + L.OBF]) != key:
+                        return False
+    return True
 
 
 def scan(path):
-    out = []
     with zipfile.ZipFile(path) as z:
-        hit(out, f"файл: {path}")
-        for info in z.infolist():
-            if info.filename.endswith((".apk", ".obb", ".json", ".txt", ".bin")):
-                hit(out, f"[top] {info.filename} size={info.file_size} "
-                         f"stored={info.compress_type == 0}")
-        scan_zip(z, "root", out)
-    print("\n".join(out) if out else "ничего не найдено")
+        def walk(zf, prefix, depth=0):
+            for info in zf.infolist():
+                n = info.filename
+                if n.lower().endswith(".apk") and depth < 2:
+                    try:
+                        inner = zipfile.ZipFile(io.BytesIO(zf.read(n)))
+                    except Exception as e:
+                        print(f"[!] {prefix}!{n}: {e}")
+                        continue
+                    walk(inner, f"{prefix}!{n}", depth + 1)
+                    inner.close()
+                elif n.endswith("libg.so"):
+                    d = zf.read(n)
+                    print(f"LIB {prefix}!{n} {len(d)}")
+                    for off in L.blocks(d):
+                        k = L.deobf(d[off:off + L.OBF])
+                        print(f"KEY {k.hex()} {prefix}!{n}@{off}"
+                              + (" MATCH" if k == L.EXPECT else ""))
+                    if L.EXPECT in d:
+                        print(f"PLAIN {L.EXPECT.hex()} {prefix}!{n}")
+        walk(z, "root")
     return 0
 
 
@@ -135,40 +113,54 @@ def main():
         return 2
     key = sys.argv[1].strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", key):
-        print(f"ключ должен быть 64 hex-символа, получено {len(key)}")
+        print("ключ должен быть 64 hex")
         return 2
     new = bytes.fromhex(key)
     src, base = sys.argv[2], sys.argv[3]
 
-    if not os.path.isfile(src):
-        print("нет входного файла:", src)
-        return 2
-
     with zipfile.ZipFile(src) as zin:
         names = zin.namelist()
-        is_bundle = any(n.endswith(".apk") for n in names)
-        outdir = base + ".x"
+        bundle = any(n.lower().endswith(".apk") for n in names)
         total = 0
-        for n in names:
-            data = zin.read(n)
-            if is_bundle:
-                if n.endswith(".apk"):
-                    data, k = patch_blob(data, new)
-                    if k:
-                        print(f"  {n}: {k}")
+
+        if bundle:
+            outdir = base + ".x"
+            for n in names:
+                p = os.path.join(outdir, n)
+                os.makedirs(os.path.dirname(p) or outdir, exist_ok=True)
+                data = zin.read(n)
+                if n.lower().endswith(".apk"):
+                    data, k = patch_apk_bytes(data, new)
                     total += k
-            else:
-                data, k = patch_blob(data, new)
-                total += k
-            p = os.path.join(outdir, n) if is_bundle else base + ".apk"
-            os.makedirs(os.path.dirname(p) or outdir, exist_ok=True)
-            with open(p, "wb") as f:
+                    with open(p, "wb") as f:
+                        f.write(data)
+                    align(p)
+                else:
+                    with open(p, "wb") as f:
+                        f.write(data)
+            if total == 0:
+                print("ВНИМАНИЕ: ключ не найден")
+                return 3
+            for n in names:
+                if n.lower().endswith(".apk"):
+                    if not verify(os.path.join(outdir, n), new):
+                        print(f"самопроверка провалена: {n}")
+                        return 4
+        else:
+            data, total = patch_apk_bytes(zin.read(names[0]) if len(names) == 1 else
+                                         open(src, "rb").read(), new)
+            if total == 0:
+                print("ВНИМАНИЕ: ключ не найден")
+                return 3
+            out = base + ".apk"
+            with open(out, "wb") as f:
                 f.write(data)
+            align(out)
+            if not verify(out, new):
+                print("самопроверка провалена")
+                return 4
 
     print(f"всего замен: {total}")
-    if total == 0:
-        print("ВНИМАНИЕ: ключ не найден ни в одной форме")
-        return 3
     return 0
 
 
