@@ -19,9 +19,11 @@ for u in "${LIST[@]}"; do
     } >> scan.txt 2>&1 || true
     if python3 scripts/patch_apk.py "$PUBKEY" "in/$i.bin" "out/$i"; then
       echo "патч применён"
+      python3 scripts/patch_apk.py --scan "in/$i.bin" >> scan.txt 2>&1 || true
     else
       fail=$((fail + 1))
       echo "::warning::ключ не найден, собираю диагностику"
+      rm -rf "out/$i.x" "out/$i.apk"
       python3 scripts/patch_apk.py --scan "in/$i.bin" >> scan.txt 2>&1 || true
       python3 scripts/hunt_key.py "in/$i.bin" >> scan.txt 2>&1 || true
     fi
