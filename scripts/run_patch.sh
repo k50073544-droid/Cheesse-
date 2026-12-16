@@ -1,49 +1,23 @@
 #!/usr/bin/env bash
 set -uo pipefail
-mkdir -p out in
-: > scan.txt
+fail=$(cat out/FAIL_FETCH 2>/dev/null || echo 1)
 i=0
-fail=0
-
-IFS=', ' read -ra LIST <<< "${URLS:-}"
-
-for u in "${LIST[@]}"; do
-  [ -z "$u" ] && continue
+for f in in/*.bin; do
+  [ -f "$f" ] || continue
   i=$((i + 1))
-  echo "::group::источник $i: $u"
-  if python3 scripts/fetch_apk.py "$u" "in/$i.bin"; then
-    ls -lh "in/$i.bin"
-    {
-      echo "=== версия пакета $i ==="
-      python3 scripts/show_version.py "in/$i.bin"
-    } >> scan.txt 2>&1 || true
-    if python3 scripts/patch_apk.py "$PUBKEY" "in/$i.bin" "out/$i"; then
-      echo "патч применён"
-    else
-      fail=$((fail + 1))
-      echo "::warning::ключ не найден, собираю разведку"
-      rm -rf "out/$i.x" "out/$i.apk"
-      python3 scripts/recon.py "in/$i.bin" "out/dump" >> scan.txt 2>&1 || true
-    fi
+  base="out/$i"
+  echo "::group::патч $f"
+  if python3 scripts/patch_apk.py "$PUBKEY" "$f" "$base"; then
+    echo "патч применён"
   else
-    echo "::error::не удалось скачать: $u"
     fail=$((fail + 1))
+    echo "::warning::не пропатчено, собираю разведку"
+    rm -rf "$base.x" "$base.apk"
+    python3 scripts/recon.py "$f" out/dump >> scan.txt 2>&1 || true
   fi
   echo "::endgroup::"
 done
-
-if [ "$i" -eq 0 ]; then
-  echo "::error::ни одной ссылки не передано"
-  fail=1
-fi
-
 echo "$fail" > out/FAIL
-
 if [ -s scan.txt ]; then
-  {
-    echo '### Диагностика'
-    echo '```'
-    head -400 scan.txt
-    echo '```'
-  } >> "$GITHUB_STEP_SUMMARY"
+  { echo '### Диагностика'; echo '```'; head -400 scan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 fi
