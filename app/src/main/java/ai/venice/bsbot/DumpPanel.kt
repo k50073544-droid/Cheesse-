@@ -1,5 +1,7 @@
 package ai.venice.bsbot
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.view.Gravity
 import android.view.View
@@ -41,6 +43,7 @@ class DumpPanel(private val act: AppCompatActivity) {
         })
         addView(counter)
         addView(ScrollView(act).apply { addView(list) })
+        addView(Button(act).apply { text = "Скопировать hex"; setOnClickListener { copyHex() } })
         addView(Button(act).apply { text = "Собрать архив и отправить"; setOnClickListener { share() } })
         addView(Button(act).apply {
             text = "Очистить папку"
@@ -89,11 +92,29 @@ class DumpPanel(private val act: AppCompatActivity) {
         refresh()
     }
 
+    // дампы в буфер как текст: имя файла + hex, чтобы вставить в чат без архива
+    private fun copyHex() {
+        if (checked.isEmpty()) {
+            Toast.makeText(act, "Ничего не выбрано", Toast.LENGTH_SHORT).show(); return
+        }
+        val sb = StringBuilder()
+        var chars = 0
+        for (f in checked.sortedBy { idOf(it) }) {
+            if (chars > 400_000) break
+            val hex = f.readBytes().joinToString("") { "%02x".format(it) }
+            sb.append(f.name).append('\n').append(hex).append('\n')
+            chars += hex.length
+        }
+        act.getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText("dumps", sb.toString()))
+        Toast.makeText(act, "Скопировано ${checked.size} файлов, ${sb.length} симв.",
+            Toast.LENGTH_LONG).show()
+    }
+
     private fun share() {
         if (checked.isEmpty()) {
             Toast.makeText(act, "Ничего не выбрано", Toast.LENGTH_SHORT).show(); return
         }
-        // getExternalFilesDir может вернуть null — берём внутреннюю папку
         val outDir = act.getExternalFilesDir("out") ?: File(act.filesDir, "out")
         outDir.mkdirs()
         val out = File(outDir, "bsbot-dumps-${System.currentTimeMillis()}.zip")
