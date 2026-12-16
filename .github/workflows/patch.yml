@@ -47,7 +47,13 @@ jobs:
             echo "::group::источник $i: $u"
             if python3 scripts/fetch_apk.py "$u" "in/$i.bin"; then
               ls -lh "in/$i.bin"
-              python3 scripts/patch_apk.py "${{ inputs.pubkey }}" "in/$i.bin" "out/$i" || fail=$((fail+1))
+              if python3 scripts/patch_apk.py "${{ inputs.pubkey }}" "in/$i.bin" "out/$i"; then
+                echo "патч применён"
+              else
+                fail=$((fail+1))
+                echo "::warning::ключ не найден, вот что есть в файле:"
+                python3 scripts/patch_apk.py --scan "in/$i.bin" | head -80 || true
+              fi
             else
               echo "::error::не удалось скачать: $u"
               fail=$((fail+1))
@@ -62,15 +68,18 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
+          AS=$(command -v apksigner || find "$ANDROID_SDK_ROOT" -name apksigner -type f | head -1 || true)
           mapfile -t APKS < <(find out -name '*.apk')
-          if [ "${#APKS[@]}" -eq 0 ]; then echo "подписывать нечего"; exit 0; fi
-          AS=$(command -v apksigner || find "$ANDROID_SDK_ROOT" -name apksigner -type f | head -1)
-          keytool -genkeypair -noprompt -keystore ks.jks -storepass bsbot -keypass bsbot \
-            -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=bsbot"
-          for f in "${APKS[@]}"; do
-            "$AS" sign --ks ks.jks --ks-pass pass:bsbot --key-pass pass:bsbot --out "$f.s" "$f" \
-              && mv "$f.s" "$f"
-          done
+          if [ "${#APKS[@]}" -gt 0 ] && [ -n "$AS" ]; then
+            keytool -genkeypair -noprompt -keystore ks.jks -storepass bsbot123 -keypass bsbot123 \
+              -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=bsbot" \
+              && for f in "${APKS[@]}"; do
+                   "$AS" sign --ks ks.jks --ks-pass pass:bsbot123 --key-pass pass:bsbot123 --out "$f.s" "$f" \
+                     && mv "$f.s" "$f" || echo "::warning::не подписан $f"
+                 done
+          else
+            echo "подписывать нечего"
+          fi
           for d in out/*.x; do
             [ -d "$d" ] || continue
             n="$(basename "${d%.x}")"
