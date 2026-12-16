@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Подмена публичного ключа в APK/XAPK."""
+"""Подмена публичного ключа в APK/XAPK.
+
+    patch_apk.py <ключ 64 hex> <вход> <префикс выхода>
+    patch_apk.py --scan <вход>
+"""
+import base64
 import os
 import re
 import sys
@@ -7,10 +12,67 @@ import zipfile
 
 OLD = bytes.fromhex("5C344B84451436796B735CB62EE38DF813A31798D21294F8C05E0F2B4CA4C047")
 
+ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
+P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+
+
+def patch_blob(blob, new):
+    """Меняет все известные представления OLD. Возвращает (blob, число замен)."""
+    total = 0
+    pairs = [
+        (OLD, new),
+        (OLD.hex().encode(), new.hex().encode()),
+        (OLD.hex().upper().encode(), new.hex().upper().encode()),
+        (base64.b64encode(OLD), base64.b64encode(new)),
+    ]
+    for a, b in pairs:
+        c = blob.count(a)
+        if c:
+            total += c
+            blob = blob.replace(a, b)
+
+    # ключ внутри DER-обёртки Ed25519 (SPKI): 302a300506032b6570032100 + 32 байта
+    i = 0
+    while True:
+        i = blob.find(ED25519_SPKI, i)
+        if i < 0:
+            break
+        s = i + len(ED25519_SPKI)
+        if blob[s:s + 32] != new:
+            blob = blob[:s] + new + blob[s + 32:]
+            total += 1
+        i = s + 32
+    return blob, total
+
+
+def scan(path):
+    """Показать всё, что похоже на ключ. Для диагностики."""
+    with zipfile.ZipFile(path) as z:
+        for n in z.namelist():
+            if not n.endswith((".apk", ".so", ".dex", ".json")):
+                continue
+            try:
+                d = z.read(n)
+            except Exception:
+                continue
+            if OLD in d:
+                print(f"[OLD-raw] {n}: {d.count(OLD)}")
+            if OLD.hex().encode() in d:
+                print(f"[OLD-hex] {n}: {d.count(OLD.hex().encode())}")
+            for m in re.finditer(re.escape(ED25519_SPKI), d):
+                s = m.end()
+                print(f"[ed25519-spki] {n} @{m.start()}: {d[s:s + 32].hex()}")
+            for m in re.finditer(re.escape(P256_SPKI), d):
+                print(f"[p256-spki] {n} @{m.start()}: {d[m.end():m.end() + 65].hex()}")
+    return 0
+
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--scan":
+        return scan(sys.argv[2])
+
     if len(sys.argv) != 4:
-        print("использование: patch_apk.py <ключ 64 hex> <вход> <префикс выхода>")
+        print(__doc__)
         return 2
     key = sys.argv[1].strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", key):
@@ -23,32 +85,29 @@ def main():
         print("нет входного файла:", src)
         return 2
 
-    def patch(b):
-        return b.replace(OLD, new), b.count(OLD)
-
     with zipfile.ZipFile(src) as zin:
         names = zin.namelist()
-        if any(n.endswith(".apk") for n in names):
-            outdir = base + ".x"
-            total = 0
-            for n in names:
-                data = zin.read(n)
-                if n.endswith(".apk"):
-                    data, k = patch(data)
-                    total += k
-                p = os.path.join(outdir, n)
-                os.makedirs(os.path.dirname(p) or outdir, exist_ok=True)
-                with open(p, "wb") as f:
-                    f.write(data)
-            print(f"пропатчено вхождений: {total} (xapk)")
-        else:
-            data, total = patch(open(src, "rb").read())
-            with open(base + ".apk", "wb") as f:
+        is_bundle = any(n.endswith(".apk") for n in names)
+        outdir = base + ".x"
+        total = 0
+        for n in names:
+            data = zin.read(n)
+            if is_bundle and n.endswith(".apk"):
+                data, k = patch_blob(data, new)
+                if k:
+                    print(f"  {n}: {k}")
+                total += k
+            elif not is_bundle:
+                data, k = patch_blob(data, new)
+                total += k
+            p = os.path.join(outdir, n) if is_bundle else base + ".apk"
+            os.makedirs(os.path.dirname(p) or outdir, exist_ok=True)
+            with open(p, "wb") as f:
                 f.write(data)
-            print(f"пропатчено вхождений: {total} (apk)")
 
+    print(f"всего замен: {total}")
     if total == 0:
-        print("ВНИМАНИЕ: старый ключ не найден — игра обновилась, нужен новый OLD")
+        print("ВНИМАНИЕ: ключ не найден ни в одной форме")
         return 3
     return 0
 
