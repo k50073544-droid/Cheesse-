@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 set -uo pipefail
-AS=$(command -v apksigner || find "$ANDROID_SDK_ROOT" -name apksigner -type f | head -1 || true)
+SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+AS=$(command -v apksigner || find "$SDK" -name apksigner -type f 2>/dev/null | head -1 || true)
+ZL=$(command -v zipalign || find "$SDK" -name zipalign -type f 2>/dev/null | head -1 || true)
+export ZIPALIGN="${ZL:-}"
 mapfile -t APKS < <(find out app/build/outputs -name '*.apk' 2>/dev/null)
 
-if [ "${#APKS[@]}" -gt 0 ] && [ -n "$AS" ]; then
-  if keytool -genkeypair -noprompt -keystore ks.jks -storepass bsbot123 -keypass bsbot123 \
+if [ "${#APKS[@]}" -eq 0 ]; then
+  echo "подписывать нечего"
+else
+  if [ -z "$AS" ]; then
+    echo "::error::apksigner не найден"
+  elif keytool -genkeypair -noprompt -keystore ks.jks -storepass bsbot123 -keypass bsbot123 \
        -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=bsbot"; then
     for f in "${APKS[@]}"; do
       if "$AS" sign --ks ks.jks --ks-pass pass:bsbot123 --key-pass pass:bsbot123 --out "$f.s" "$f"; then
@@ -15,8 +22,6 @@ if [ "${#APKS[@]}" -gt 0 ] && [ -n "$AS" ]; then
       fi
     done
   fi
-else
-  echo "подписывать нечего"
 fi
 
 for d in out/*.x; do
