@@ -3,7 +3,7 @@ set -uo pipefail
 f=$(cat out/FAIL 2>/dev/null || echo 1)
 if [ "$f" != "0" ]; then
   if [ -s scan.txt ]; then
-    head -40 scan.txt | while read -r l; do
+    head -200 scan.txt | while read -r l; do
       [ -n "$l" ] && echo "::error::$l"
     done
     echo "::notice::полная диагностика — в артефакте diagnostics"
