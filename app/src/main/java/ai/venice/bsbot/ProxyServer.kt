@@ -61,6 +61,17 @@ object ProxyServer {
 
     fun stop() { running = false; runCatching { server?.close() } }
 
+    private fun frame(t: Int, v: Int, payload: ByteArray): ByteArray {
+        val header = byteArrayOf(
+            ((payload.size + 7) ushr 8).toByte(),
+            (payload.size + 7).toByte(),
+            (t ushr 8).toByte(), t.toByte(),
+            (v ushr 8).toByte(), v.toByte(),
+            0, 0
+        )
+        return header + payload
+    }
+
     private fun handle(client: Socket) {
         val cs = Side(); val ss = Side()
         val csSplit = Splitter(); val ssSplit = Splitter()
@@ -83,7 +94,7 @@ object ProxyServer {
                             return@push
                         }
                         if (t == 20104 && ss.key != null) {
-                            val inner = Crypto.sodium.cryptoBoxOpenAfterNm(
+                            val inner = Crypto.cryptoBoxOpenAfterNm(
                                 p, Crypto.nonce(ss.clientNonce!!, ss.pub, Crypto.GAME_PUB), ss.key!!
                             ) ?: return@push
                             ss.key = inner.copyOfRange(24, 56)
@@ -91,9 +102,9 @@ object ProxyServer {
                             val n3 = Crypto.nonce(cs.clientNonce!!, cs.clientPub!!, cs.pub)
                             val newNonce = ByteArray(24).also { Crypto.rnd.nextBytes(it) }
                             val nk = ByteArray(32).also { Crypto.rnd.nextBytes(it) }
-                            val body = Crypto.sodium.cryptoBoxAfterNm(
+                            val body = Crypto.cryptoBoxAfterNm(
                                 newNonce + nk + inner.copyOfRange(56, inner.size), n3, cs.key!!
-                            )!!
+                            )
                             cs.key = nk; cs.nonce = newNonce
                             cout.write(frame(20104, v, body)); cout.flush()
                             loggedIn = true
@@ -102,9 +113,9 @@ object ProxyServer {
                         }
                         if (!loggedIn) { cout.write(frame(t, v, p)); cout.flush(); return@push }
                         ss.nonce = Crypto.inc(ss.nonce!!)
-                        val plain = Crypto.sodium.cryptoBoxOpenAfterNm(p, ss.nonce!!, ss.key!!) ?: return@push
+                        val plain = Crypto.cryptoBoxOpenAfterNm(p, ss.nonce!!, ss.key!!) ?: return@push
                         cs.nonce = Crypto.inc(cs.nonce!!)
-                        cout.write(frame(t, v, Crypto.sodium.cryptoBoxAfterNm(plain, cs.nonce!!, cs.key!!)!!))
+                        cout.write(frame(t, v, Crypto.cryptoBoxAfterNm(plain, cs.nonce!!, cs.key!!)))
                         cout.flush()
                         onEvent?.invoke("S", t, plain); dump?.invoke(t, "S", plain)
                     }
@@ -122,26 +133,26 @@ object ProxyServer {
                         if (t == 10100) { sout.write(frame(10100, v, p)); sout.flush(); return@push }
                         if (t == 10101) {
                             cs.clientPub = p.copyOfRange(0, 32)
-                            cs.key = Crypto.sodium.cryptoBoxBeforeNm(cs.clientPub!!, cs.kp.secretKey.asBytes)
-                            val inner = Crypto.sodium.cryptoBoxOpenAfterNm(
+                            cs.key = Crypto.cryptoBoxBeforeNm(cs.clientPub!!, cs.kp.secretKey.asBytes)
+                            val inner = Crypto.cryptoBoxOpenAfterNm(
                                 p.copyOfRange(32, p.size), Crypto.nonce(cs.clientPub!!, cs.pub), cs.key!!
                             ) ?: return@push
                             cs.clientNonce = inner.copyOfRange(24, 48)
                             val login = inner.copyOfRange(48, inner.size)
                             ss.clientNonce = ByteArray(24).also { Crypto.rnd.nextBytes(it) }
-                            val out = ss.pub + Crypto.sodium.cryptoBoxAfterNm(
+                            val out = ss.pub + Crypto.cryptoBoxAfterNm(
                                 ss.sessionKey + ss.clientNonce!! + login,
                                 Crypto.nonce(ss.pub, Crypto.GAME_PUB), ss.key!!
-                            )!!
+                            )
                             sout.write(frame(10101, v, out)); sout.flush()
                             dump?.invoke(t, "C", login)
                             return@push
                         }
                         if (!loggedIn) { sout.write(frame(t, v, p)); sout.flush(); return@push }
                         cs.nonce = Crypto.inc(cs.nonce!!)
-                        val plain = Crypto.sodium.cryptoBoxOpenAfterNm(p, cs.nonce!!, cs.key!!) ?: return@push
+                        val plain = Crypto.cryptoBoxOpenAfterNm(p, cs.nonce!!, cs.key!!) ?: return@push
                         ss.nonce = Crypto.inc(ss.nonce!!)
-                        sout.write(frame(t, v, Crypto.sodium.cryptoBoxAfterNm(plain, ss.nonce!!, ss.key!!)!!))
+                        sout.write(frame(t, v, Crypto.cryptoBoxAfterNm(plain, ss.nonce!!, ss.key!!)))
                         sout.flush()
                         onEvent?.invoke("C", t, plain); dump?.invoke(t, "C", plain)
                     }
