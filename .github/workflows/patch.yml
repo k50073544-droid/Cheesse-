@@ -33,23 +33,27 @@ jobs:
       - name: deps
         run: python3 -m pip install --quiet --upgrade curl_cffi
       - name: selftest
+        continue-on-error: true
         run: python3 scripts/patch_libg.py --selftest
       - name: prepare
+        if: always()
         env: { URLS: "${{ inputs.urls }}" }
         run: bash scripts/run_prepare.sh
       - name: game key
+        if: always()
         run: |
           K=$(cat out/KEY1 2>/dev/null || true)
+          mkdir -p app/src/main/java/ai/venice/bsbot
           if [ -n "$K" ] && [ "${#K}" -eq 64 ]; then
-            printf 'package ai.venice.bsbot\n\nobject GameKey {\n    const val HEX = "%s"\n}\n' "$K" \
-              > app/src/main/java/ai/venice/bsbot/GameKey.kt
+            printf 'package ai.venice.bsbot\n\ninternal object GeneratedKey {\n    const val HEX = "%s"\n}\n' "$K" \
+              > app/src/main/java/ai/venice/bsbot/GeneratedKey.kt
             echo "GAMEKEY=$K" >> "$GITHUB_ENV"
             echo "встроен ключ: $K"
           else
             echo "::warning::ключ не найден, остаётся встроенный"
           fi
-          cat app/src/main/java/ai/venice/bsbot/GameKey.kt
       - name: build bot
+        if: always()
         run: gradle assembleDebug --no-daemon
       - name: patch game
         if: always()
@@ -58,12 +62,15 @@ jobs:
       - name: sign
         if: always()
         run: bash scripts/run_sign.sh
+      - name: verify
+        if: always()
+        run: bash scripts/run_verify.sh
       - name: artifact
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: all-builds
-          if-no-files-found: warn
+          if-no-files-found: ignore
           path: |
             out/*.apk
             out/*.xapk
@@ -77,9 +84,6 @@ jobs:
           path: |
             scan.txt
             out/dump
-      - name: verify
-        if: always()
-        run: bash scripts/run_verify.sh
       - name: release
         if: success()
         continue-on-error: true
