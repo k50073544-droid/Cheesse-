@@ -21,12 +21,17 @@ jobs:
           SM=$(find "$SDK" -name sdkmanager -type f | head -1)
           echo "sdkmanager: $SM"
           yes | "$SM" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
-          yes | "$SM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
+          yes | "$SM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
           echo "sdk.dir=$SDK" > local.properties
           ls "$SDK/platforms" || true
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.2'
+      - name: game key
+        run: |
+          F=app/src/main/java/ai/venice/bsbot/GameKey.kt
+          [ -f "$F" ] || printf 'package ai.venice.bsbot\n\nobject GameKey {\n    const val HEX = "%s"\n}\n' \
+            "e05fd00bf3adc01fcc700c092008341cf12800c7e319a5f589a3b00ebf11a80" > "$F"
       - name: build
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
