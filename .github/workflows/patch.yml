@@ -4,6 +4,8 @@ on:
     inputs:
       pubkey: { description: "Ключ из приложения", required: true }
       urls: { description: "Прямые ссылки на APK/XAPK игры", required: true }
+permissions:
+  contents: write
 jobs:
   patch:
     runs-on: ubuntu-latest
@@ -14,8 +16,11 @@ jobs:
       - uses: android-actions/setup-android@v3
       - run: |
           mkdir -p out in; i=0
+          UA="Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
           for u in ${{ inputs.urls }}; do
-            i=$((i+1)); curl -sL "$u" -o "in/$i.bin"
+            i=$((i+1)); echo "== $i: $u"
+            curl -fSL -A "$UA" -e "https://apkpure.com/" "$u" -o "in/$i.bin"
+            ls -lh "in/$i.bin"
             python3 scripts/patch_apk.py "${{ inputs.pubkey }}" "in/$i.bin" "out/$i"
           done
           keytool -genkeypair -keystore ks.jks -storepass bsbot -keypass bsbot -alias k \
@@ -32,5 +37,13 @@ jobs:
         with:
           name: game-patched
           path: |
+            out/*.apk
+            out/*.xapk
+      - name: release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: patch-${{ github.run_number }}
+          name: patch ${{ github.run_number }}
+          files: |
             out/*.apk
             out/*.xapk
