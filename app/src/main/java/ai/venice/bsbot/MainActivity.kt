@@ -17,6 +17,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        Crypto.device(this)
         if (Build.VERSION.SDK_INT >= 33)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
 
@@ -58,7 +59,7 @@ class MainActivity : AppCompatActivity() {
             }, 10)
         }
         btn("Мой ключ для патча") {
-            val hex = Crypto.run { Crypto.keypair().publicKey.asBytes.hx() }
+            val hex = Crypto.run { Crypto.device(this@MainActivity).publicKey.asBytes.hx() }
             getSystemService(android.content.ClipboardManager::class.java)
                 .setPrimaryClip(android.content.ClipData.newPlainText("key", hex))
             Toast.makeText(this, "Скопирован", Toast.LENGTH_LONG).show()
