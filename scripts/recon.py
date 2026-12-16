@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Полная разведка билда за один прогон.
+"""Полная разведка билда за один прогон: всё, что может понадобиться.
 
     recon.py <вход> <каталог-дампов>
-
-Пишет отчёт в stdout (его ловит run_patch.sh в scan.txt) и складывает
-интересные файлы в каталог дампов.
 """
 import base64
 import hashlib
@@ -16,111 +13,125 @@ import sys
 import zipfile
 
 FILE_CAP = 200 * 1024 * 1024
-LINES_CAP = 4000
-REF_CAP = 20
+LINES_CAP = 6000
+REF_CAP = 600
 
-MARKERS = (b"ed25519", b"Ed25519", b"ED25519", b"curve25519", b"Curve25519",
-           b"spki", b"SPKI", b"PUBLIC KEY", b"pin-sha256", b"sha256/",
-           b"pin-set", b"pin digest", b"pinning", b"MII")
+ED = bytes.fromhex("302a300506032b6570032100")
+P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+RSA = bytes.fromhex("30820122300d06092a864886f70d01010105000382010f00")
 
-PEM = re.compile(rb"-----BEGIN ([A-Z0-9 ]{2,40})-----(.{0,16000}?)"
-                 rb"-----END \1-----", re.S)
-B64 = re.compile(rb"[A-Za-z0-9+/]{44,}={0,2}")
-HEX64 = re.compile(rb"\b[0-9a-fA-F]{64}\b")
+B64RUN = re.compile(rb"[A-Za-z0-9+/]{24,4096}={0,2}")
+B64STRICT = re.compile(rb"[A-Za-z0-9+/]{40,4096}={0,2}")
+OKPIN = re.compile(rb"(?:sha256|sha1)/[A-Za-z0-9+/]{27,86}={0,2}")
+BEG = re.compile(rb"-----BEGIN ([A-Z ]{2,30})-----")
+END = re.compile(rb"-----END ([A-Z ]{2,30})-----")
+HEX = re.compile(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{64,256}(?![0-9a-fA-F])")
+MARK = re.compile(
+    rb"(?<![A-Za-z0-9_])(ed25519|Ed25519|ED25519|curve25519|Curve25519|X25519"
+    rb"|spki|SPKI|PUBLIC KEY|pinning|pin-set|pin digest|sha256/|sha1/"
+    rb"|x509|X509|certificate|Certificate|ssl_pin|tls|TLS|MII)")
 
-OLD = bytes.fromhex("5C344B84451436796B735CB62EE38DF813A31798D21294F8C05E0F2B4CA4C047")
-ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
-P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+DUMP_ALWAYS = (".so", "classes.dex", "classes2.dex", "classes3.dex")
+DUMP_NAMES = ("network_security_config.xml", "AndroidManifest.xml",
+              "manifest.json", "info.json")
 
-DUMP_NAMES = ("libapp.so", "libsupercell_brawlstars.so", "libg.so",
-              "libflitter.so", "network_security_config.xml", "AndroidManifest.xml")
-
-stats = {"pem": 0, "ed": 0, "p256": 0, "old": 0, "hex64": 0, "b64": 0,
-         "nsc": 0, "dump": 0}
+stats = {k: 0 for k in ("spki", "p256", "rsa", "cert", "raw32", "okpin",
+                        "pem", "hex", "mark", "ref", "dump")}
 sec = {}
 lines = 0
 
 
-def add(section, line):
+def add(s, line):
     global lines
     if lines >= LINES_CAP:
         return
-    sec.setdefault(section, []).append(line)
+    sec.setdefault(s, []).append(line)
     lines += 1
 
 
-def ascii_of(b):
+def asc(b):
     return "".join(chr(c) if 0x20 <= c < 0x7F else "." for c in b)
 
 
-def dump_file(outdir, where, d):
-    name = where.replace("root!", "").replace("!", "__").replace("/", "_")
+def ctx(d, i, j, w=64):
+    return d[max(0, i - w):j + w]
+
+
+def save(outdir, name, d):
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, name), "wb") as f:
         f.write(d)
     stats["dump"] += 1
 
 
-def check_pem(where, d, outdir):
-    for m in PEM.finditer(d):
-        body = re.sub(rb"[^A-Za-z0-9+/=]", b"", m.group(2))
-        try:
-            der = base64.b64decode(body + b"=" * (-len(body) % 4))
-        except Exception:
-            der = b""
-        stats["pem"] += 1
-        add("PEM", f"[pem #{stats['pem']}] {where} @{m.start()} "
-                   f"тип={m.group(1).decode()} b64={len(body)} der={len(der)} "
-                   f"sha256={hashlib.sha256(der).hexdigest()}")
-        add("PEM", "  до:  " + d[max(0, m.start() - 48):m.start()].hex())
-        add("PEM", "  после: " + d[m.end():m.end() + 48].hex())
-        add("PEM", "  тело: " + body.decode("latin-1"))
-        if der:
-            add("PEM", "  DER: " + der.hex())
-        os.makedirs(outdir, exist_ok=True)
-        with open(os.path.join(outdir, f"pem{stats['pem']}.bin"), "wb") as f:
-            f.write(d[max(0, m.start() - 256):m.end() + 256])
+def classify(where, m, der, d, outdir):
+    if der[:12] == ED and len(der) == 44:
+        stats["spki"] += 1
+        add("SPKI", f"[spki-ed25519 #{stats['spki']}] {where} @{m.start()} b64={len(m.group())}")
+        add("SPKI", "  key: " + der[12:].hex())
+    elif der[:19] == P256 and len(der) == 91:
+        stats["p256"] += 1
+        add("SPKI", f"[spki-p256 #{stats['p256']}] {where} @{m.start()} b64={len(m.group())}")
+        add("SPKI", "  key: " + der[19:].hex())
+    elif der[:len(RSA)] == RSA:
+        stats["rsa"] += 1
+        add("SPKI", f"[spki-rsa #{stats['rsa']}] {where} @{m.start()} der={len(der)}")
+    elif der[:2] == b"\x30\x82" and 200 <= len(der) <= 6000:
+        stats["cert"] += 1
+        add("SPKI", f"[cert-der #{stats['cert']}] {where} @{m.start()} der={len(der)} "
+                    f"sha256={hashlib.sha256(der).hexdigest()}")
+        add("SPKI", "  текст: " + asc(der[36:260]))
+    elif len(der) == 32 and der.strip(b"\0"):
+        stats["raw32"] += 1
+        add("SPKI", f"[raw32 #{stats['raw32']}] {where} @{m.start()} b64={len(m.group())}")
+        add("SPKI", "  key: " + der.hex())
+    else:
+        return False
+    add("SPKI", "  hex: " + ctx(d, m.start(), m.end()).hex())
+    add("SPKI", "  txt: " + asc(ctx(d, m.start(), m.end())))
+    save(outdir, f"cand{stats['spki'] + stats['p256'] + stats['cert'] + stats['raw32']}.bin",
+         ctx(d, m.start(), m.end(), 512))
+    return True
 
 
-def check_markers(where, d):
-    for mk in MARKERS:
-        for m in re.finditer(re.escape(mk), d):
-            ctx = d[max(0, m.start() - 64):m.start() + 64]
-            add("МАРКЕРЫ", f"[{mk.decode()}] {where} @{m.start()}")
-            add("МАРКЕРЫ", "  hex: " + ctx.hex())
-            add("МАРКЕРЫ", "  txt: " + ascii_of(ctx))
+def check(where, d, outdir, deep):
+    rx = B64RUN if deep else B64STRICT
+    for m in rx.finditer(d):
+        run = m.group()
+        der = b""
+        for pad in range(3):
+            try:
+                der = base64.b64decode(run + b"=" * pad, validate=True)
+            except Exception:
+                continue
             break
+        if der:
+            classify(where, m, der, d, outdir)
 
+    for m in OKPIN.finditer(d):
+        stats["okpin"] += 1
+        add("OKHTTP", f"[pin] {where} @{m.start()}: {m.group().decode('latin-1')}")
+        add("OKHTTP", "  txt: " + asc(ctx(d, m.start(), m.end())))
 
-def check_keys(where, d):
-    for label, needle in ((b"OLD-raw", OLD), (b"OLD-hex", OLD.hex().encode()),
-                          (b"OLD-b64", base64.b64encode(OLD))):
-        c = d.count(needle)
-        if c:
-            stats["old"] += c
-            add("КЛЮЧИ", f"[{label.decode()}] {where}: {c}")
-    for label, needle in (("ed25519-der", ED25519_SPKI), ("p256-der", P256_SPKI)):
-        for m in re.finditer(re.escape(needle), d):
-            stats["ed" if "ed25519" in label else "p256"] += 1
-            add("КЛЮЧИ", f"[{label}] {where} @{m.start()}: "
-                         f"{d[m.end():m.end() + 65].hex()}")
-    for m in HEX64.finditer(d):
-        stats["hex64"] += 1
-        if stats["hex64"] <= 40:
-            add("КЛЮЧИ", f"[hex64] {where} @{m.start()}: "
-                         f"{m.group().decode()}")
-    for m in B64.finditer(d):
-        stats["b64"] += 1
-        if stats["b64"] <= 40:
-            add("КЛЮЧИ", f"[b64] {where} @{m.start()}: "
-                         f"{m.group()[:120].decode('latin-1')}")
+    for label, rx2 in (("begin", BEG), ("end", END)):
+        for m in rx2.finditer(d):
+            stats["pem"] += 1
+            add("PEM", f"[{label}] {where} @{m.start()} {m.group().decode()}")
+            add("PEM", "  hex: " + ctx(d, m.start(), m.end()).hex())
+            add("PEM", "  txt: " + asc(ctx(d, m.start(), m.end())))
 
-
-def check_nsc(where, d):
-    if b"pin-set" in d or b"pin digest" in d:
-        stats["nsc"] += 1
-        add("NSC", f"[pin-set] {where}")
-        add("NSC", "  txt: " + ascii_of(d[:1200]))
+    if deep:
+        for m in MARK.finditer(d):
+            stats["mark"] += 1
+            if stats["mark"] > 400:
+                break
+            add("СТРОКИ", f"[{m.group().decode('latin-1')}] {where} @{m.start()}")
+            add("СТРОКИ", "  txt: " + asc(ctx(d, m.start(), m.end(), 48)))
+        for m in HEX.finditer(d):
+            stats["hex"] += 1
+            if stats["hex"] > 200:
+                break
+            add("HEX", f"[hex{len(m.group())}] {where} @{m.start()}: {m.group().decode()[:160]}")
 
 
 def elf_sections(elf):
@@ -159,8 +170,7 @@ def check_elf(where, elf):
     secs = elf_sections(elf)
     if not secs:
         return
-    add("ELF", f"[sec] {where}: " + ", ".join(
-        f"{nm}:{s}" for nm, f, a, o, s in secs))
+    add("ELF", f"[sec] {where}: " + ", ".join(f"{nm}:{s}" for nm, f, a, o, s in secs))
     text = [s for s in secs if s[1] & 0x4]
     data = [s for s in secs if s[1] & 0x2 and not s[1] & 0x4]
     if not text or not data:
@@ -169,17 +179,20 @@ def check_elf(where, elf):
     starts = [s[0] for s in spans]
 
     def locate(t):
+        lo, hi = 0, len(starts) - 1
         i = -1
-        for j, s in enumerate(starts):
-            if s > t:
-                break
-            i = j
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if starts[mid] <= t:
+                i, lo = mid, mid + 1
+            else:
+                hi = mid - 1
         if i < 0:
             return None
         a, b, dn, do = spans[i]
         return (dn, a, do) if t + 32 <= b else None
 
-    seen, hits = set(), 0
+    seen = set()
     for nm, f, addr, off, size in text:
         for i in range(0, max(0, size - 8), 4):
             try:
@@ -200,12 +213,10 @@ def check_elf(where, elf):
             raw = elf[hit[2] + rel:hit[2] + rel + 32]
             if not raw.strip(b"\0") or all(0x20 <= c < 0x7F for c in raw):
                 continue
+            stats["ref"] += 1
+            if stats["ref"] > REF_CAP:
+                return
             add("ELF", f"[ref] {where} {hit[0]}+0x{rel:x}: {raw.hex()}")
-            hits += 1
-            if hits >= REF_CAP:
-                break
-        if hits >= REF_CAP:
-            break
 
 
 def walk(zf, prefix, outdir, depth=0):
@@ -213,6 +224,7 @@ def walk(zf, prefix, outdir, depth=0):
         n = info.filename
         where = f"{prefix}!{n}"
         if n.endswith(".obb"):
+            add("ФАЙЛЫ", f"[obb] {where} {info.file_size}")
             continue
         if n.endswith(".apk") and depth < 2:
             try:
@@ -222,38 +234,39 @@ def walk(zf, prefix, outdir, depth=0):
             with inner:
                 walk(inner, where, outdir, depth + 1)
             continue
+        add("ФАЙЛЫ", f"{where} size={info.file_size} "
+                     f"stored={info.compress_type == 0} crc={info.CRC:08x}")
         if info.file_size > FILE_CAP:
-            add("ФАЙЛЫ", f"[skip] {where} {info.file_size}")
             continue
         try:
             d = zf.read(n)
         except Exception:
             continue
-        check_pem(where, d, outdir)
-        check_markers(where, d)
-        check_keys(where, d)
-        check_nsc(where, d)
-        if n.endswith(".so"):
+        low = n.lower()
+        deep = low.endswith((".so", ".dex", ".json", ".xml", ".txt", ".dat", ".sc", ".bin"))
+        check(where, d, outdir, deep)
+        if low.endswith(".so"):
             check_elf(where, d)
-        if any(n.endswith(x) for x in DUMP_NAMES):
-            dump_file(outdir, where, d)
+        if low.endswith(DUMP_ALWAYS) or n.endswith(DUMP_NAMES) \
+                or low.startswith(("res/xml/", "assets/")) and info.file_size < 300_000:
+            save(outdir, where.replace("root!", "").replace("!", "__")
+                 .replace("/", "_"), d)
 
 
 def main():
     src, outdir = sys.argv[1], sys.argv[2]
     with zipfile.ZipFile(src) as z:
-        for info in z.infolist():
-            add("ФАЙЛЫ", f"[top] {info.filename} {info.file_size} "
-                         f"stored={info.compress_type == 0}")
         walk(z, "root", outdir)
 
     print("### СВОДКА")
-    print(f"pem={stats['pem']} ed25519_der={stats['ed']} p256_der={stats['p256']} "
-          f"old={stats['old']} nsc={stats['nsc']} hex64={stats['hex64']} "
-          f"b64={stats['b64']} dumps={stats['dump']}")
-    for section in ("PEM", "NSC", "МАРКЕРЫ", "КЛЮЧИ", "ELF", "ФАЙЛЫ"):
-        print(f"\n### {section}")
-        for line in sec.get(section, []):
+    print(" ".join(f"{k}={v}" for k, v in stats.items()))
+    print("\n### ПОДСКАЗКИ")
+    print("spki>0 — пиннинг по ed25519, правим base64 в libapp.so")
+    print("okpin>0 — пиннинг OkHttp, правим dex")
+    print("cert>0 — пиннится сертификат, нужен свой той же длины")
+    for s in ("SPKI", "OKHTTP", "PEM", "СТРОКИ", "HEX", "ELF", "ФАЙЛЫ"):
+        print(f"\n### {s}")
+        for line in sec.get(s, []):
             print(line)
 
 
