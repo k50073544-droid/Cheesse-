@@ -3,6 +3,7 @@ set -uo pipefail
 mkdir -p out in
 : > scan.txt
 : > out/KEY
+: > out/KEY1
 i=0
 fail=0
 IFS=', ' read -ra LIST <<< "${URLS:-}"
@@ -15,7 +16,7 @@ for u in "${LIST[@]}"; do
     ls -lh "in/$i.bin"
     { echo "=== $i ==="; python3 scripts/show_version.py "in/$i.bin"; } >> scan.txt 2>&1 || true
     python3 scripts/patch_apk.py --scan "in/$i.bin" >> scan.txt 2>&1 || true
-    grep -o '^KEY [0-9a-f]\{64\}' scan.txt | awk '{print $2}' | sort -u >> out/KEY || true
+    grep -o '^KEY [0-9a-f]\{64\}' scan.txt | awk '{print $2}' >> out/KEY || true
   else
     echo "::error::не скачалось: $u"
     fail=$((fail + 1))
@@ -24,8 +25,9 @@ for u in "${LIST[@]}"; do
 done
 
 sort -u out/KEY -o out/KEY || true
-echo "$fail" > out/FAIL_FETCH
 head -1 out/KEY > out/KEY1 || true
+echo "$fail" > out/FAIL_FETCH
+
 if [ -s out/KEY1 ]; then
   echo "ключ сервера: $(cat out/KEY1)"
 else
