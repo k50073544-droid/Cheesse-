@@ -28,7 +28,7 @@ class OverlayService : Service() {
                 runCatching { File(dir, "$t-$d-${System.currentTimeMillis()}.bin").writeBytes(p) }
             }
         }
-        ProxyServer.start()
+        runCatching { ProxyServer.start() }
         addOverlay()
         running = true
         thread { loop() }
