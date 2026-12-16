@@ -16,9 +16,24 @@ import os
 import re
 import sys
 
-EXPECT = bytes.fromhex("e05fd00bf3adc01fcc700c092008341cf12800c7e319a5f589a3b00ebf11a80")
+# Встроенный ключ игры: нужен только как метка для --scan и как запасной
+# вариант поиска. В CI перебивается GAMEKEY, найденным из самого APK.
+EXPECT_HEX = "e05fd00bf3adc01ffc700c092008341cf12800c7e319a5f589a3b00ebf11a800"
 MARK = bytes.fromhex("1AD5000000000000")
 OBF = 128
+
+
+def hex32(s):
+    """64 hex -> 32 байта. Терпит мусор и нечётную длину."""
+    s = re.sub(r"[^0-9a-fA-F]", "", s or "")
+    if len(s) % 2:
+        s += "0"
+    if len(s) != 64:
+        raise ValueError(f"нужно 64 hex, пришло {len(s)}: {s}")
+    return bytes.fromhex(s)
+
+
+EXPECT = hex32(EXPECT_HEX)
 
 
 def rol16(v, s):
@@ -78,7 +93,7 @@ def patch_bytes(data, key, expect=EXPECT):
     for off in blocks(bytes(d)):
         d[off:off + OBF] = new
         hit += 1
-    if expect:
+    if expect and len(expect) == 32:
         for m in re.finditer(re.escape(expect), bytes(d)):
             d[m.start():m.start() + 32] = key
             hit += 1
@@ -116,11 +131,13 @@ def patch(key, path, expect=EXPECT):
 
 
 def selftest():
+    assert len(EXPECT) == 32, f"EXPECT {len(EXPECT)} байт"
     for _ in range(300):
         k = os.urandom(32)
         assert deobf(obf(k)) == k
+        assert deobf(obf(k)) != k + b"\0"
     print("roundtrip 300/300 ок")
-    print("EXPECT:", EXPECT.hex())
+    print("EXPECT:", EXPECT.hex(), f"({len(EXPECT)} байт)")
     return 0
 
 
@@ -131,10 +148,10 @@ def main():
     if a[:1] == ["--scan"] and len(a) == 2:
         return scan(a[1])
     if a[:1] == ["--patch"] and len(a) >= 3:
-        exp = None
+        exp = EXPECT
         if "--expect" in a:
-            exp = bytes.fromhex(a[a.index("--expect") + 1])
-        return patch(bytes.fromhex(a[1]), a[2], exp)
+            exp = hex32(a[a.index("--expect") + 1])
+        return patch(hex32(a[1]), a[2], exp)
     print(__doc__)
     return 2
 
