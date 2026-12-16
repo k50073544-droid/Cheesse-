@@ -49,11 +49,17 @@ object ProxyServer {
     private var server: ServerSocket? = null
 
     fun start() {
+        if (running) return
         running = true
-        server = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress("127.0.0.1", PORT)) }
+        runCatching {
+            server = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress("127.0.0.1", PORT))
+            }
+        }
         thread {
             while (running) {
-                val c = try { server!!.accept() } catch (e: Exception) { break }
+                val c = try { server?.accept() } catch (e: Exception) { break } ?: break
                 thread { handle(c) }
             }
         }
