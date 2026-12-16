@@ -31,7 +31,7 @@ fun resolveDirect(host: String): InetAddress {
 }
 
 class Side {
-    val kp: KeyPair = Crypto.keypair()
+    val kp: KeyPair = Crypto.device()
     val pub: ByteArray = kp.publicKey.asBytes
     var key: ByteArray? = null
     var nonce: ByteArray? = null
