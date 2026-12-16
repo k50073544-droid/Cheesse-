@@ -2,4 +2,5 @@
 <paths>
     <external-files-path name="out" path="out/" />
     <external-files-path name="dump" path="dump/" />
+    <files-path name="out_int" path="out/" />
 </paths>
