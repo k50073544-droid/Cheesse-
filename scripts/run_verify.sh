@@ -3,10 +3,10 @@ set -uo pipefail
 f=$(cat out/FAIL 2>/dev/null || echo 1)
 if [ "$f" != "0" ]; then
   if [ -s scan.txt ]; then
-    head -250 scan.txt | while read -r l; do
+    head -2000 scan.txt | while read -r l; do
       [ -n "$l" ] && echo "::error::$l"
     done
-    echo "::notice::полный отчёт и дампы — в артефакте diagnostics"
+    echo "::notice::дампы — в артефакте diagnostics"
   else
     echo "::error::scan.txt пуст — разведка не отработала"
   fi
