@@ -42,16 +42,16 @@ jobs:
       - name: game key
         if: always()
         run: |
-          K=$(cat out/KEY1 2>/dev/null || true)
-          mkdir -p app/src/main/java/ai/venice/bsbot
-          if [ -n "$K" ] && [ "${#K}" -eq 64 ]; then
-            printf 'package ai.venice.bsbot\n\ninternal object GeneratedKey {\n    const val HEX = "%s"\n}\n' "$K" \
-              > app/src/main/java/ai/venice/bsbot/GeneratedKey.kt
-            echo "GAMEKEY=$K" >> "$GITHUB_ENV"
-            echo "встроен ключ: $K"
-          else
-            echo "::warning::ключ не найден, остаётся встроенный"
+          P="${{ inputs.pubkey }}"
+          if ! printf '%s' "$P" | grep -qE '^[0-9a-fA-F]{64}$'; then
+            echo "::error::pubkey не 64 hex"; exit 1
           fi
+          mkdir -p app/src/main/java/ai/venice/bsbot
+          printf 'package ai.venice.bsbot\n\ninternal object GeneratedKey {\n    const val HEX = "%s"\n}\n' "$P" \
+            > app/src/main/java/ai/venice/bsbot/GeneratedKey.kt
+          echo "ключ бота: $P"
+          K=$(cat out/KEY1 2>/dev/null || true)
+          if [ -n "$K" ]; then echo "GAMEKEY=$K" >> "$GITHUB_ENV"; fi
       - name: build bot
         if: always()
         run: gradle assembleDebug --no-daemon
