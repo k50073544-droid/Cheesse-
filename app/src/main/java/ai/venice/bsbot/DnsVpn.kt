@@ -48,7 +48,9 @@ class DnsVpn : VpnService() {
         while (i < pkt.size && pkt[i].toInt() != 0) { sb.append(pkt[i].toInt().toChar()); i++ }
         val rewrite = sb.toString() == "game.brawlstarsgame.com"
         val answers: ByteArray = if (rewrite) {
-            byteArrayOf(0xC0.toByte(), 0x0C, 0, 1, 0, 1, 0, 0, 0, 0x3C, 0, 4, 127, 0, 0, 1)
+            byteArrayOf(
+                0xC0.toByte(), 0x0C, 0, 1, 0, 1, 0, 0, 0, 0x3C, 0, 4, 127, 0, 0, 1
+            )
         } else {
             forward(pkt, dnsOff, pkt.size - dnsOff) ?: return
         }
