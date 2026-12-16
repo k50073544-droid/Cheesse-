@@ -36,20 +36,23 @@ object Crypto {
         return KeyPair(kp.publicKey.asBytes, kp.secretKey.asBytes)
     }
 
-    // --- Обёртки, которых не хватало ---
-
+    // crypto_box_beforenm: возвращает int (0 = успех), ключ пишется в out-массив
     fun cryptoBoxBeforeNm(pubKey: ByteArray, secKey: ByteArray): ByteArray {
-        val k = ByteArray(Box.BEFORENM_BYTES) // 32 байта
-        sodium.cryptoBoxBeforeNm(k, pubKey, secKey)
+        val k = ByteArray(32) // crypto_box_BEFORENMBYTES = 32
+        val res = sodium.cryptoBoxBeforeNm(k, pubKey, secKey)
+        if (res != 0) throw IllegalStateException("cryptoBoxBeforeNm failed")
         return k
     }
 
+    // crypto_box_easy_afternm: возвращает int (0 = успех)
     fun cryptoBoxAfterNm(message: ByteArray, nonce: ByteArray, k: ByteArray): ByteArray {
         val c = ByteArray(message.size + Box.MACBYTES)
-        sodium.cryptoBoxEasyAfterNm(c, message, message.size.toLong(), nonce, k)
+        val res = sodium.cryptoBoxEasyAfterNm(c, message, message.size.toLong(), nonce, k)
+        if (res != 0) throw IllegalStateException("cryptoBoxEasyAfterNm failed")
         return c
     }
 
+    // crypto_box_open_easy_afternm: возвращает int (0 = успех)
     fun cryptoBoxOpenAfterNm(cipher: ByteArray, nonce: ByteArray, k: ByteArray): ByteArray? {
         if (cipher.size < Box.MACBYTES) return null
         val m = ByteArray(cipher.size - Box.MACBYTES)
