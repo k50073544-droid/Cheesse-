@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
+mkdir -p out in
 fail=$(cat out/FAIL_FETCH 2>/dev/null || echo 1)
+echo "$fail" > out/FAIL
+trap 'echo "$fail" > out/FAIL' EXIT
+
 i=0
 for f in in/*.bin; do
   [ -f "$f" ] || continue
@@ -17,7 +21,7 @@ for f in in/*.bin; do
   fi
   echo "::endgroup::"
 done
-echo "$fail" > out/FAIL
+
 if [ -s scan.txt ]; then
   { echo '### Диагностика'; echo '```'; head -400 scan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 fi
