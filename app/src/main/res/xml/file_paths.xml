@@ -3,4 +3,6 @@
     <external-files-path name="out" path="out/" />
     <external-files-path name="dump" path="dump/" />
     <files-path name="out_int" path="out/" />
+    <files-path name="install" path="splits/" />
+    <cache-path name="cache" path="." />
 </paths>
