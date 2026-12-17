@@ -41,7 +41,7 @@ object InstallHelper {
         val pkg: String? = null,
         val canUninstall: Boolean = false,
         val fallback: File? = null
-    )
+    ) : Exception(title)
 
     private class Cancelled : Exception("отменено")
 
@@ -50,7 +50,7 @@ object InstallHelper {
         val cancel = AtomicBoolean(false)
         Canceller.set(cancel)
         val h = Handler(Looper.getMainLooper())
-        fun ui(b: () -> Unit) = h.post(b)
+        val ui: (() -> Unit) -> Unit = { block -> h.post { block() } }
 
         Thread {
             try {
@@ -188,14 +188,7 @@ object InstallHelper {
             ?: throw Failure("APK не читается", "Манифест base.apk не разобран.\n\n${diag(app)}")
         val newSigner = signerHash(newInfo)
 
-        @Suppress("DEPRECATION")
-        val installed = runCatching {
-            pm.getPackageInfo(
-                plan.pkg,
-                if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
-                else PackageManager.GET_SIGNATURES
-            )
-        }.getOrNull()
+        val installed = installedInfo(pm, plan.pkg)
 
         if (installed != null) {
             val oldSigner = signerHash(installed)
@@ -331,23 +324,33 @@ object InstallHelper {
 
     // ---------- утилиты ----------
 
-    private fun archiveInfo(app: Context, f: File): android.content.pm.PackageInfo? = runCatching {
-        @Suppress("DEPRECATION")
+    private fun archiveInfo(app: Context, f: File): android.content.pm.PackageInfo? {
         val flags = (if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
         else PackageManager.GET_SIGNATURES) or PackageManager.GET_ACTIVITIES
-        app.packageManager.getPackageArchiveInfo(f.absolutePath, flags)
-    }.getOrNull()
+        return runCatching { app.packageManager.getPackageArchiveInfo(f.absolutePath, flags) }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedInfo(pm: PackageManager, pkg: String): android.content.pm.PackageInfo? {
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+        else PackageManager.GET_SIGNATURES
+        return runCatching { pm.getPackageInfo(pkg, flags) }.getOrNull()
+    }
 
     private fun isBase(app: Context, f: File): Boolean {
         val i = archiveInfo(app, f) ?: return false
         return i.activities?.isNotEmpty() == true
     }
 
+    @Suppress("DEPRECATION")
     private fun signerHash(info: android.content.pm.PackageInfo): String? {
+        val sig = if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners?.firstOrNull()
+        } else {
+            info.signatures?.firstOrNull()
+        }
+        if (sig == null) return null
         return runCatching {
-            val sig = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners?.firstOrNull()
-            else @Suppress("DEPRECATION") info.signatures?.firstOrNull()
-            sig ?: return@runCatching null
             MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
                 .joinToString("") { "%02x".format(it) }
         }.getOrNull()
