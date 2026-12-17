@@ -85,6 +85,20 @@ def blocks(d):
         i += 1
 
 
+def check_version(data, expect=EXPECT):
+    """True, если разметка совпадает с проверенной: ключ нашёлся либо
+    открытым текстом, либо в блоке на ожидаемом месте. Иначе патчить
+    вслепую опасно — на новой версии смещения могут быть другими."""
+    if not expect:
+        return True
+    if expect in data:
+        return True
+    for off in blocks(data):
+        if deobf(data[off:off + OBF]) == expect:
+            return True
+    return False
+
+
 def patch_bytes(data, key, expect=EXPECT):
     """Патч в памяти. Возвращает (новые байты, число замен)."""
     d = bytearray(data)
@@ -136,7 +150,11 @@ def selftest():
         k = os.urandom(32)
         assert deobf(obf(k)) == k
         assert deobf(obf(k)) != k + b"\0"
-    print("roundtrip 300/300 ок")
+    k = os.urandom(32)
+    assert check_version(obf(k) + MARK, k)
+    assert not check_version(obf(k) + MARK, EXPECT)
+    assert check_version(k + MARK, k)
+    print("roundtrip 300/300 ок, guard ок")
     print("EXPECT:", EXPECT.hex(), f"({len(EXPECT)} байт)")
     return 0
 
