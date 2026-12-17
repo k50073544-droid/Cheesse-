@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       pubkey:
-        description: "Ключ из приложения (64 hex)"
+        description: "Ключ из приложения (64 hex) — только свой, с этого же устройства"
         required: true
         default: "fd0249977b75c6fa1391482fa9a21e3c5ee822ffa84551952aa7a1920454ee23"
       urls:
