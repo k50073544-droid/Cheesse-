@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Патч ключа в APK/XAPK с сохранением сжатия и выравниванием.
+"""Патч ключа в APK/XAPK с сохранением сжатия и выравниванием 16 КБ.
 
     patch_apk.py --scan  <вход>
     patch_apk.py <ключ 64hex> <вход> <префикс выхода>
+
+Коды выхода: 3 — ключ не найден, 4 — самопроверка, 5 — не выровнено,
+6 — версия игры не совпала с ожидаемой.
 """
 import io
 import os
@@ -17,6 +20,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import patch_libg as L
 
 STALE = re.compile(r"^META-INF/(MANIFEST\.MF|.*\.(SF|RSA|DSA|EC))$", re.I)
+# Эти записи обязаны лежать без сжатия: .so монтируются прямо из APK,
+# resources.arsc читается по смещению. Иначе выравнивание невозможно.
+KEEP_STORED = (".so", "resources.arsc")
+PAGE = "16384"
 
 
 def zipalign():
@@ -32,39 +39,74 @@ def zipalign():
     return shutil.which("zipalign")
 
 
-def align(path):
+def _call(zl, args):
+    return subprocess.run([zl] + args, capture_output=True)
+
+
+def check_align(path):
     zl = zipalign()
     if not zl:
-        print("  zipalign не найден")
-        return
+        return False
+    for flags in (["-c", "-P", PAGE, "4"], ["-c", "-p", "4"]):
+        if _call(zl, flags + [path]).returncode == 0:
+            return True
+    return False
+
+
+def align(path):
+    """True только если выравнивание сделано и подтверждено проверкой."""
+    zl = zipalign()
+    if not zl:
+        print("  ! zipalign не найден")
+        return False
     tmp = path + ".z"
-    for flags in (["-f", "-p", "-P", "16384", "4"], ["-f", "-p", "-P", "16", "4"], ["-f", "-p", "4"]):
-        r = subprocess.run([zl] + flags + [path, tmp], capture_output=True)
-        if r.returncode == 0 and os.path.isfile(tmp):
+    done = False
+    for flags in (["-f", "-p", "-P", PAGE, "4"], ["-f", "-p", "4"]):
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        if _call(zl, flags + [path, tmp]).returncode == 0 and os.path.isfile(tmp):
             os.replace(tmp, path)
-            return
-    print("  выравнивание не удалось")
+            done = True
+            break
+    if not done:
+        print("  ! выравнивание не удалось")
+        return False
+    if not check_align(path):
+        print("  ! выравнивание не подтверждено (zipalign -c)")
+        return False
+    return True
 
 
 def patch_apk_bytes(data, key, expect=L.EXPECT):
+    """-> (новые байты, число замен, разметка версии совпала)"""
     zin = zipfile.ZipFile(io.BytesIO(data))
     buf = io.BytesIO()
     total = 0
+    seen = 0
+    matched = False
     with zipfile.ZipFile(buf, "w") as zout:
         for info in zin.infolist():
             if STALE.match(info.filename):
                 continue
             raw = zin.read(info.filename)
             if info.filename.endswith("libg.so"):
+                seen += 1
+                if L.check_version(raw, expect):
+                    matched = True
                 raw, k = L.patch_bytes(raw, key, expect)
                 if k:
                     print(f"  {info.filename}: замен {k}")
                 total += k
             zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-            zi.compress_type = info.compress_type
+            zi.compress_type = (
+                zipfile.ZIP_STORED
+                if info.filename.endswith(KEEP_STORED)
+                else info.compress_type
+            )
+            zi.create_system = info.create_system
             zi.external_attr = info.external_attr
             zout.writestr(zi, raw)
-    return buf.getvalue(), total
+    return buf.getvalue(), total, matched or seen == 0
 
 
 def verify(path, key):
@@ -139,11 +181,16 @@ def main():
                 os.makedirs(os.path.dirname(p) or outdir, exist_ok=True)
                 data = zin.read(n)
                 if n.lower().endswith(".apk"):
-                    data, k = patch_apk_bytes(data, new, exp)
+                    data, k, ok = patch_apk_bytes(data, new, exp)
                     total += k
                     with open(p, "wb") as f:
                         f.write(data)
-                    align(p)
+                    if not align(p):
+                        print(f"не выровнен: {n}")
+                        return 5
+                    if not ok:
+                        print(f"разметка ключа не совпала: {n} (другая версия игры?)")
+                        return 6
                 else:
                     with open(p, "wb") as f:
                         f.write(data)
@@ -155,14 +202,19 @@ def main():
                     print(f"самопроверка провалена: {n}")
                     return 4
         else:
-            data, total = patch_apk_bytes(open(src, "rb").read(), new, exp)
+            data, total, ok = patch_apk_bytes(open(src, "rb").read(), new, exp)
             if total == 0:
                 print("ВНИМАНИЕ: ключ не найден")
                 return 3
             out = base + ".apk"
             with open(out, "wb") as f:
                 f.write(data)
-            align(out)
+            if not align(out):
+                print("не выровнен")
+                return 5
+            if not ok:
+                print("разметка ключа не совпала (другая версия игры?)")
+                return 6
             if not verify(out, new):
                 print("самопроверка провалена")
                 return 4
