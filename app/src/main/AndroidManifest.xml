@@ -20,6 +20,9 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".InstallActivity" android:exported="false"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
         <activity android:name=".CalibActivity" android:exported="false"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
@@ -55,7 +58,7 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-<receiver android:name=".InstallReceiver" android:exported="false">
+        <receiver android:name=".InstallReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_ADDED" />
                 <action android:name="android.intent.action.PACKAGE_REPLACED" />
