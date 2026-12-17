@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
@@ -56,6 +57,8 @@ class MainActivity : AppCompatActivity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = "*/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             }, 10)
         }
         btn("Мой ключ для патча") {
@@ -153,11 +156,38 @@ class MainActivity : AppCompatActivity() {
         status.text = "оверлей: $o · служба: $a · VPN: $v"
     }
 
-    override fun onResume() { super.onResume(); if (::status.isInitialized) refresh() }
+    private fun showLastResult() {
+        val p = getSharedPreferences("install", 0)
+        if (!p.getBoolean("unseen", false)) return
+        p.edit().putBoolean("unseen", false).apply()
+        val title = p.getString("lastTitle", "") ?: return
+        val details = p.getString("lastDetails", "") ?: ""
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(details)
+            .setPositiveButton("Ок", null)
+            .setNeutralButton("Копировать") { _, _ ->
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("log", details))
+            }
+            .show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) refresh()
+        showLastResult()
+    }
 
     override fun onActivityResult(r: Int, c: Int, d: Intent?) {
         super.onActivityResult(r, c, d)
         if (r == 2 && c == RESULT_OK) startService(Intent(this, DnsVpn::class.java))
-        if (r == 10 && d?.data != null) InstallHelper.install(this, d.data!!)
+        if (r == 10 && d?.data != null) {
+            val u = d.data!!
+            runCatching {
+                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent(this, InstallActivity::class.java).setData(u))
+        }
     }
 }
