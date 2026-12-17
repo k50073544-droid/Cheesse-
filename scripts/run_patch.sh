@@ -6,6 +6,13 @@ failed=0
 fetchfail=$(cat out/FAIL_FETCH 2>/dev/null || echo 1)
 trap 'echo $((failed + (patched == 0 ? 1 : 0))) > out/FAIL' EXIT
 
+ZL=$(command -v zipalign || true)
+if [ -z "$ZL" ] || ! "$ZL" -h 2>&1 | grep -q -- '-P'; then
+  echo "::warning::zipalign без -P: .so останутся на 4 КБ, на Android 15+/16 КБ игра упадёт"
+else
+  echo "zipalign: $ZL (страницы 16 КБ поддерживаются)"
+fi
+
 i=0
 for f in in/*.bin; do
   [ -f "$f" ] || continue
