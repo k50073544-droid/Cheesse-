@@ -65,6 +65,13 @@ jobs:
       - name: verify
         if: always()
         run: bash scripts/run_verify.sh
+      - name: keystore
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: keystore
+          if-no-files-found: ignore
+          path: signing/bsbot.jks
       - name: artifact
         uses: actions/upload-artifact@v4
         if: always()
